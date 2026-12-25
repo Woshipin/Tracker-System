@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Next.js build outputs
+.next/
+out/
+dist/
+build/
+
+# Environment variables & secrets (NEVER commit real keys/passwords)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

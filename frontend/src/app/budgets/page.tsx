@@ -1,0 +1,551 @@
+/**
+ * 文件说明：月度分类预算与消费超速预警页面（支持设置每月分类限额、线性消费速率预测、月底预计超支警告与 CRUD 居中弹窗）
+ */
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Target,
+  Plus,
+  RefreshCw,
+  Pencil,
+  Trash2,
+  AlertTriangle,
+  CheckCircle2,
+  Flame,
+  TrendingUp,
+} from 'lucide-react';
+import { AppShell } from '@/components/AppShell';
+import { apiRequest, withMinDelay } from '@/lib/api';
+import { formatCurrency, formatLabel } from '@/lib/format';
+import { useAuth } from '@/components/AuthProvider';
+import { useAlert } from '@/components/AlertProvider';
+import { LoadingButton } from '@/components/LoadingButton';
+import { Modal } from '@/components/Modal';
+import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
+
+const BUDGET_CATEGORIES = [
+  'all',
+  'dining',
+  'groceries',
+  'transport',
+  'utilities',
+  'shopping',
+  'health',
+  'entertainment',
+  'travel',
+  'education',
+  'other',
+];
+
+interface BudgetItem {
+  id: string;
+  category: string;
+  budget_month: string;
+  monthly_limit: number;
+  alert_threshold_pct: number;
+  notes: string;
+  spent_amount: number;
+  remaining_amount: number;
+  used_pct: number;
+  daily_burn_rate: number;
+  projected_total: number;
+  projected_overshoot: number;
+  daily_safe_spend: number;
+  days_in_month: number;
+  days_elapsed: number;
+  days_remaining: number;
+  pace_status: 'on_track' | 'pace_warning' | 'exceeded';
+}
+
+function getCurrentMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export default function BudgetsPage() {
+  const { refreshNotificationCount } = useAuth();
+  const { showSuccess, showError } = useAlert();
+
+  // 1. 页面状态与月度筛选
+  const [month, setMonth] = useState(getCurrentMonth());
+  const [budgets, setBudgets] = useState<BudgetItem[]>([]);
+  const [summary, setSummary] = useState({
+    total_budget: 0,
+    total_spent: 0,
+    total_remaining: 0,
+    overall_used_pct: 0,
+    alerts_count: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // 2. 新增/编辑/删除弹窗状态
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [form, setForm] = useState({
+    category: 'dining',
+    budget_month: getCurrentMonth(),
+    monthly_limit: '',
+    alert_threshold_pct: '80',
+    notes: '',
+  });
+  const [deleteTarget, setDeleteTarget] = useState<BudgetItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // 3. 加载实时预算与消费预测数据
+  const loadBudgets = useCallback(
+    async (showToast = false) => {
+      if (showToast) setRefreshing(true);
+      try {
+        const res = await apiRequest<any>(`/budgets?month=${encodeURIComponent(month)}`);
+        setBudgets(res.budgets || []);
+        if (res.summary) setSummary(res.summary);
+        if (showToast) showSuccess('Budgets Refreshed', 'Live Monthly Budget Progress Synced.');
+      } catch (err: any) {
+        showError('Failed To Load Budgets', err.message);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [month, showError, showSuccess]
+  );
+
+  useEffect(() => {
+    loadBudgets(false);
+  }, [loadBudgets]);
+
+  // 4. 打开新增或编辑弹窗
+  const openAdd = () => {
+    setEditingId(null);
+    setFormErrors({});
+    setForm({
+      category: 'dining',
+      budget_month: month,
+      monthly_limit: '',
+      alert_threshold_pct: '80',
+      notes: '',
+    });
+    setModalOpen(true);
+  };
+
+  const openEdit = (b: BudgetItem) => {
+    setEditingId(b.id);
+    setFormErrors({});
+    setForm({
+      category: b.category,
+      budget_month: b.budget_month,
+      monthly_limit: String(b.monthly_limit),
+      alert_threshold_pct: String(b.alert_threshold_pct),
+      notes: b.notes || '',
+    });
+    setModalOpen(true);
+  };
+
+  // 5. 校验并保存预算
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    const errs: Record<string, string> = {};
+    if (!form.category) errs.category = 'Category Is Required.';
+    if (!form.monthly_limit || Number(form.monthly_limit) <= 0) {
+      errs.monthly_limit = 'Monthly Limit Must Be Greater Than 0.';
+    }
+    const pct = Number(form.alert_threshold_pct);
+    if (!Number.isFinite(pct) || pct < 10 || pct > 100) {
+      errs.alert_threshold_pct = 'Alert Threshold Must Be Between 10% And 100%.';
+    }
+    setFormErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setSaving(true);
+    try {
+      const payload = {
+        category: form.category,
+        budget_month: form.budget_month || month,
+        monthly_limit: Number(form.monthly_limit),
+        alert_threshold_pct: pct,
+        notes: form.notes.trim(),
+      };
+      const res = await withMinDelay(
+        editingId
+          ? apiRequest(`/budgets/${editingId}`, { method: 'PUT', body: payload })
+          : apiRequest('/budgets', { method: 'POST', body: payload }),
+        280
+      );
+      showSuccess(editingId ? 'Budget Updated' : 'Budget Saved', res.message);
+      setModalOpen(false);
+      await loadBudgets(false);
+      await refreshNotificationCount();
+    } catch (err: any) {
+      showError('Save Budget Failed', err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // 6. 删除预算
+  const handleDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await withMinDelay(apiRequest(`/budgets/${deleteTarget.id}`, { method: 'DELETE' }), 250);
+      showSuccess('Budget Deleted', res.message);
+      setDeleteTarget(null);
+      await loadBudgets(false);
+      await refreshNotificationCount();
+    } catch (err: any) {
+      showError('Delete Failed', err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <AppShell
+      title="Budgets & Alerts"
+      subtitle="Monthly Category Spending Caps With Live Predictive Pace Warnings"
+      requiredPageKey="budgets"
+    >
+      <div className="space-y-5">
+        {/* 顶部工具栏与月份选择 */}
+        <div className="ledger-card p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="text-xs font-semibold text-[#334155]">Budget Month:</label>
+            <input
+              type="month"
+              value={month}
+              onChange={(e) => setMonth(e.target.value || getCurrentMonth())}
+              className="ledger-input py-1.5 text-xs w-44"
+            />
+            <button
+              type="button"
+              onClick={() => loadBudgets(true)}
+              disabled={refreshing}
+              className="btn-secondary py-2 px-3 text-xs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <button type="button" onClick={openAdd} className="btn-primary py-2 px-4 text-xs">
+            <Plus className="w-4 h-4" />
+            <span>Set Monthly Budget</span>
+          </button>
+        </div>
+
+        {/* 汇总 KPI 卡片 */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="ledger-card p-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Total Monthly Budget
+            </div>
+            <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
+              {formatCurrency(summary.total_budget, 'MYR')}
+            </div>
+            <div className="text-xs text-[#64748B]">{budgets.length} Active Category Caps</div>
+          </div>
+
+          <div className="ledger-card p-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Spent So Far ({month})
+            </div>
+            <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
+              {formatCurrency(summary.total_spent, 'MYR')}
+            </div>
+            <div className="text-xs text-[#64748B]">{summary.overall_used_pct}% Of Planned Budget</div>
+          </div>
+
+          <div className="ledger-card p-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Remaining Allowance
+            </div>
+            <div
+              className={`font-display font-bold text-2xl tabular-nums ${
+                summary.total_remaining < 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+              }`}
+            >
+              {formatCurrency(summary.total_remaining, 'MYR')}
+            </div>
+            <div className="text-xs text-[#64748B]">Calculated In Base MYR</div>
+          </div>
+
+          <div className="ledger-card p-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Predictive Pace Alerts
+            </div>
+            <div
+              className={`font-display font-bold text-2xl tabular-nums ${
+                summary.alerts_count > 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+              }`}
+            >
+              {summary.alerts_count}
+            </div>
+            <div className="text-xs text-[#64748B]">
+              {summary.alerts_count > 0 ? 'Categories Projected To Overshoot' : 'All Categories On Track'}
+            </div>
+          </div>
+        </div>
+
+        {/* 分类预算卡片网格 */}
+        {loading ? (
+          <div className="ledger-card p-12 text-center text-sm text-[#64748B]">
+            Loading Monthly Budgets &amp; Pace Forecast...
+          </div>
+        ) : budgets.length === 0 ? (
+          <div className="ledger-card p-12 text-center space-y-3">
+            <Target className="w-10 h-10 text-[#94A3B8] mx-auto" />
+            <h3 className="font-display font-bold text-base text-[#0F172A]">
+              No Category Budgets Set For {month}
+            </h3>
+            <p className="text-xs text-[#64748B] max-w-md mx-auto">
+              Create your first monthly spending limit (e.g. Dining RM 800, Groceries RM 600) to activate live burn-rate forecasting and automatic overspend alerts.
+            </p>
+            <button type="button" onClick={openAdd} className="btn-primary text-xs py-2 px-4">
+              <Plus className="w-4 h-4" />
+              <span>Set First Budget</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {budgets.map((b) => {
+              const barPct = Math.min(100, b.used_pct);
+              const isExceeded = b.pace_status === 'exceeded';
+              const isWarning = b.pace_status === 'pace_warning';
+              const barColor = isExceeded
+                ? 'bg-[#EF4444]'
+                : isWarning
+                ? 'bg-[#F59E0B]'
+                : 'bg-[#10B981]';
+              const borderClass = isExceeded
+                ? 'border-[#F87171]'
+                : isWarning
+                ? 'border-[#FBBF24]'
+                : '';
+
+              return (
+                <div key={b.id} className={`ledger-card p-5 space-y-4 ${borderClass}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-display font-bold text-base text-[#0F172A]">
+                          {b.category === 'all' ? 'All Categories Total' : formatLabel(b.category)}
+                        </h3>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            isExceeded
+                              ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+                              : isWarning
+                              ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                              : 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                          }`}
+                        >
+                          {isExceeded ? (
+                            <Flame className="w-3 h-3" />
+                          ) : isWarning ? (
+                            <AlertTriangle className="w-3 h-3" />
+                          ) : (
+                            <CheckCircle2 className="w-3 h-3" />
+                          )}
+                          <span>
+                            {isExceeded
+                              ? 'Budget Exceeded'
+                              : isWarning
+                              ? 'Pace Warning'
+                              : 'On Track'}
+                          </span>
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#64748B] mt-0.5">
+                        Alert Threshold: {b.alert_threshold_pct}% · {b.days_remaining} day(s) left
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(b)}
+                        title="Edit Budget"
+                        className="p-1.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[#475569]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(b)}
+                        title="Delete Budget"
+                        className="p-1.5 rounded-lg border border-[#FECACA] text-[#DC2626] hover:bg-[#FEF2F2]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 进度条 */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between text-xs tabular-nums">
+                      <span className="font-bold text-[#0F172A]">
+                        {formatCurrency(b.spent_amount, 'MYR')}
+                      </span>
+                      <span className="text-[#64748B]">
+                        / {formatCurrency(b.monthly_limit, 'MYR')} ({b.used_pct}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-[#E2E8F0] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 消费速率预测分析 */}
+                  <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#E5E7EB] text-xs">
+                    <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+                      <div className="text-[10px] text-[#64748B] flex items-center gap-1">
+                        <TrendingUp className="w-3 h-3" />
+                        <span>Projected Month-End</span>
+                      </div>
+                      <div className="font-bold text-[#0F172A] tabular-nums mt-0.5">
+                        {formatCurrency(b.projected_total, 'MYR')}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
+                      <div className="text-[10px] text-[#64748B]">Safe Daily Allowance</div>
+                      <div className="font-bold text-[#0F172A] tabular-nums mt-0.5">
+                        {formatCurrency(b.daily_safe_spend, 'MYR')}/day
+                      </div>
+                    </div>
+                  </div>
+
+                  {b.projected_overshoot > 0 && (
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B]">
+                      At RM {b.daily_burn_rate.toFixed(2)}/day, you may exceed this budget by{' '}
+                      <strong>{formatCurrency(b.projected_overshoot, 'MYR')}</strong> before month-end.
+                    </div>
+                  )}
+
+                  {b.notes && <p className="text-[11px] text-[#64748B] break-words">{b.notes}</p>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 新增/编辑预算居中弹窗 */}
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingId ? 'Edit Monthly Category Budget' : 'Set Monthly Category Budget'}
+        maxWidthClass="max-w-lg"
+      >
+        <form onSubmit={handleSave} noValidate className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">Category *</label>
+              <select
+                value={form.category}
+                onChange={(e) => setForm({ ...form, category: e.target.value })}
+                className={`ledger-input text-xs ${formErrors.category ? 'ledger-input-error' : ''}`}
+              >
+                {BUDGET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c === 'all' ? 'All Categories Total' : formatLabel(c)}
+                  </option>
+                ))}
+              </select>
+              {formErrors.category && <span className="field-error-text">{formErrors.category}</span>}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">Budget Month *</label>
+              <input
+                type="month"
+                value={form.budget_month}
+                onChange={(e) => setForm({ ...form, budget_month: e.target.value })}
+                className="ledger-input text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">
+                Monthly Limit (MYR) *
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="1"
+                value={form.monthly_limit}
+                onChange={(e) => {
+                  setForm({ ...form, monthly_limit: e.target.value });
+                  setFormErrors((p) => ({ ...p, monthly_limit: '' }));
+                }}
+                placeholder="e.g. 800.00"
+                className={`ledger-input text-xs ${formErrors.monthly_limit ? 'ledger-input-error' : ''}`}
+              />
+              {formErrors.monthly_limit && (
+                <span className="field-error-text">{formErrors.monthly_limit}</span>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">
+                Alert Threshold (%) *
+              </label>
+              <input
+                type="number"
+                min="10"
+                max="100"
+                value={form.alert_threshold_pct}
+                onChange={(e) => {
+                  setForm({ ...form, alert_threshold_pct: e.target.value });
+                  setFormErrors((p) => ({ ...p, alert_threshold_pct: '' }));
+                }}
+                className={`ledger-input text-xs ${
+                  formErrors.alert_threshold_pct ? 'ledger-input-error' : ''
+                }`}
+              />
+              {formErrors.alert_threshold_pct && (
+                <span className="field-error-text">{formErrors.alert_threshold_pct}</span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#334155] mb-1">Notes</label>
+            <input
+              type="text"
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="Optional spending goal note..."
+              className="ledger-input text-xs"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E5E7EB]">
+            <button type="button" onClick={() => setModalOpen(false)} className="btn-secondary text-xs py-2">
+              Cancel
+            </button>
+            <LoadingButton type="submit" loading={saving} loadingText="Saving..." className="text-xs py-2">
+              {editingId ? 'Update Budget' : 'Save Budget'}
+            </LoadingButton>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+        loading={deleting}
+        title="Delete Monthly Budget"
+        message={`Are you sure you want to delete the ${formatLabel(deleteTarget?.category)} budget for ${deleteTarget?.budget_month}?`}
+      />
+    </AppShell>
+  );
+}

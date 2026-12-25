@@ -1,0 +1,73 @@
+/**
+ * 文件说明：角色与页面权限矩阵控制器（实时生效并自动写入审计日志）
+ */
+
+const rolesDb = require('../db/roles.db');
+const { formatRoleMatrix } = require('../model/roles.model');
+const { insertAuditLog } = require('../../audit/db/audit.db');
+
+// 1. 获取完整角色权限矩阵
+async function getMatrix(req, res) {
+  try {
+    const rows = await rolesDb.getAllRolePermissions();
+    return res.json(formatRoleMatrix(rows));
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 2. 获取当前登录角色权限列表
+async function getMyPermissions(req, res) {
+  try {
+    const rows = await rolesDb.getPermissionsByRole(req.user.role);
+    return res.json({
+      role: req.user.role,
+      pages: rows.map((r) => ({
+        pageKey: r.page_key,
+        pageLabel: r.page_label,
+        isAdminPage: r.is_admin_page,
+        canAccess: r.can_access,
+      })),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 3. 更新单个角色对某个页面的访问权限
+async function updateMatrixCell(req, res) {
+  try {
+    const { roleKey, pageKey, canAccess } = req.body || {};
+    if (!roleKey || !pageKey || typeof canAccess !== 'boolean') {
+      return res.status(400).json({ error: 'Role Key, Page Key, And Access Flag Are Required.' });
+    }
+    if (roleKey === 'superadmin' && ['admin_roles', 'admin_overview', 'dashboard'].includes(pageKey) && !canAccess) {
+      return res.status(400).json({ error: 'Super Admin Cannot Lock Out Essential Control Pages.' });
+    }
+
+    const updated = await rolesDb.updateRolePagePermission(roleKey, pageKey, canAccess);
+    if (!updated) {
+      return res.status(404).json({ error: 'Role Permission Entry Not Found.' });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Roles',
+      action: 'Permission',
+      target: `${roleKey} -> ${pageKey}`,
+      details: `Set page access for role ${roleKey} on ${pageKey} to ${canAccess ? 'Allowed' : 'Blocked'}.`,
+    });
+
+    const rows = await rolesDb.getAllRolePermissions();
+    return res.json({
+      message: 'Role Page Access Permission Updated Successfully.',
+      ...formatRoleMatrix(rows),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+module.exports = { getMatrix, getMyPermissions, updateMatrixCell };

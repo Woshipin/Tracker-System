@@ -1,0 +1,79 @@
+/**
+ * 文件说明：通知中心控制器（返回最新置顶通知列表 + 超过 1 星期未还钱的红框分账警示列表）
+ */
+
+const notifDb = require('../db/notifications.db');
+const { toNotificationDto } = require('../model/notifications.model');
+const { listOverdueSplitsForUser } = require('../../splits/db/splits.db');
+const { toSplitDto } = require('../../splits/model/splits.model');
+const { insertAuditLog } = require('../../audit/db/audit.db');
+
+// 1. 获取通知列表及超过 7 天未付款的好友分账警示
+async function getMyNotifications(req, res) {
+  try {
+    const [notifRes, overdueRows] = await Promise.all([
+      notifDb.listUserNotifications(req.user.id, {
+        search: String(req.query.search || '').trim(),
+        status: String(req.query.status || '').trim(),
+        month: String(req.query.month || '').trim(),
+        startDate: String(req.query.startDate || '').trim(),
+        endDate: String(req.query.endDate || '').trim(),
+        page: req.query.page,
+        limit: req.query.limit || 25,
+      }),
+      listOverdueSplitsForUser(req.user.id),
+    ]);
+
+    return res.json({
+      unreadCount: notifRes.unreadCount,
+      notifications: notifRes.items.map(toNotificationDto),
+      overdue_splits: overdueRows.map(toSplitDto),
+      pagination: notifRes.pagination,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 2. 标记单条已读
+async function markRead(req, res) {
+  try {
+    const updated = await notifDb.markNotificationRead(req.params.id, req.user.id);
+    if (!updated) {
+      return res.status(404).json({ error: 'Notification Not Found.' });
+    }
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Notifications',
+      action: 'Updated',
+      target: `Notification ${updated.title}`,
+      details: 'Marked notification as read.',
+    });
+    return res.json({ message: 'Notification Marked As Read.', notification: toNotificationDto(updated) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 3. 标记全部已读
+async function markAllRead(req, res) {
+  try {
+    await notifDb.markAllNotificationsRead(req.user.id);
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Notifications',
+      action: 'Updated',
+      target: 'All Notifications',
+      details: 'Marked all notifications as read.',
+    });
+    return res.json({ message: 'All Notifications Marked As Read.' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+module.exports = { getMyNotifications, markRead, markAllRead };

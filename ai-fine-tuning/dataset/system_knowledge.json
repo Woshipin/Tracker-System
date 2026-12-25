@@ -1,0 +1,76 @@
+{
+  "system_name": "Tracker System App",
+  "assistant_name": "小追 (Aria)",
+  "modules": [
+    {
+      "key": "dashboard",
+      "title": "Dashboard",
+      "keywords": ["dashboard", "仪表盘", "现金流", "cash flow", "savings", "储蓄率", "图表", "概览"],
+      "answer_zh": "在 Dashboard（仪表盘）页面，你可以实时查看来自 PostgreSQL 的总收入、总支出、净现金流、储蓄率、未结算分账与 7 天逾期提醒，还能按年份、月份或自定义日期筛选，查看 6 个月趋势图、支出分类占比图和近期收支明细。",
+      "answer_en": "On the Dashboard page, you can monitor live PostgreSQL KPIs including Total Income, Total Expense, Net Cash Flow, Savings Rate, Unpaid Splits, and 7-day overdue counts, with 6-month trend charts, category mix, and date filters."
+    },
+    {
+      "key": "expenses",
+      "title": "Expense Tracker",
+      "keywords": ["expense", "支出", "花销", "消费", "收据", "receipt", "ocr", "scan", "items line", "明细"],
+      "answer_zh": "在 Expense Tracker（支出记录）页面，表格包含 Items Name、Category、Date、Original Total Price、Total Tax、Total Price、Time、Payment Method、Source 以及展开的 Items Line 商品明细。筛选栏左下方有 Add Expense 和 AI Receipt Scan 按钮，可以手动录入或上传收据图片自动识别入库，也支持直接让我帮你批量添加、修改、查看或删除支出哦！",
+      "answer_en": "Expense Tracker records Items Name, Category, Date, Original Total Price, Total Tax, Total Price, Time, Payment Method, Source, and expandable Items Line rows. Use Add Expense or AI Receipt Scan at the bottom-left of the filter bar, or ask me directly to add, edit, view, or delete expenses."
+    },
+    {
+      "key": "income",
+      "title": "Income Records",
+      "keywords": ["income", "收入", "工资", "salary", "sales", "销售", "进账"],
+      "answer_zh": "在 Income Records（收入记录）页面，你可以记录工资、商品销售、自由职业等收入，表格展示 Income Name、Category、Reference、Date、Time、Total Amount，并支持多商品销售的 Items Line 明细行，同样提供 Add Income 与 AI Slip Scan 扫描功能。",
+      "answer_en": "Income Records tracks Income Name, Category, Reference, Date, Time, Total Amount, plus multi-product Items Line details for sales, with both manual Add Income and AI Slip Scan."
+    },
+    {
+      "key": "splits",
+      "title": "Friend Splits & Tags",
+      "keywords": ["split", "分账", "aa", "tag friend", "标记好友", "逾期", "7天", "一星期", "还钱", "overdue"],
+      "answer_zh": "在 Friend Splits & Tags 页面，你可以选择让好友支付整笔支出（Full Expense），或者只勾选账单里的一个或多个 Items Line 商品让好友分摊。被标记的好友会立刻收到通知，付款后你也会收到已付款通知；如果超过 7 天仍未还钱，该记录会自动置顶在红色边框的逾期提醒区块中。",
+      "answer_en": "In Friend Splits & Tags, you can split either an entire expense or specific selected line items with a friend. Friends receive instant tag alerts, you get notified once they pay, and unpaid splits older than 7 days appear at the top with a red border."
+    },
+    {
+      "key": "friends",
+      "title": "Friend Records",
+      "keywords": ["friend record", "好友记录", "好友列表", "联系人", "朋友"],
+      "answer_zh": "在 Friend Records 页面，你可以新增、查看、编辑和删除常用好友信息（Friend Name、Category、Status），每次新增或修改时系统都会自动更新 Record Date 和 Record Time，方便分账管理。",
+      "answer_en": "Friend Records lets you add, view, edit, and delete contacts with Friend Name, Category, Status, and auto-tracked Record Date and Record Time."
+    },
+    {
+      "key": "notifications",
+      "title": "Notifications",
+      "keywords": ["notification", "通知", "提醒", "消息", "红框"],
+      "answer_zh": "Notifications（通知中心）按最新时间置顶展示好友标记付款、好友已还钱和订阅提醒；如果有好友分账超过 1 星期未还钱，最上方会出现醒目的红色边框逾期提醒专区，支持一键标记已读。",
+      "answer_en": "Notifications displays newest messages at the top—covering friend split tags, completed friend payments, and subscription alerts—with a dedicated red-bordered section at the very top for unpaid splits past 7 days."
+    },
+    {
+      "key": "payment_cards",
+      "title": "My Payment Cards",
+      "keywords": ["payment card", "支付卡", "银行卡", "信用卡", "card", "visa", "mastercard"],
+      "answer_zh": "在 My Payment Cards 页面，你可以自由 Add（新增）、View（查看）、Edit（编辑）和 Delete（删除）个人支付卡，并设置默认卡和自动续费授权。为了安全起见，系统绝不保存完整卡号和 CVV，只保留脱敏后的卡号后四位。",
+      "answer_en": "My Payment Cards supports full Add, View, Edit, and Delete management with default card and auto-renewal controls. For security, full card numbers and CVV are never stored—only masked last-4 digits."
+    },
+    {
+      "key": "billing",
+      "title": "Subscription Plans",
+      "keywords": ["plan", "subscription", "订阅", "套餐", "升级", "quota", "ai额度", "free", "premium", "luxury"],
+      "answer_zh": "在 Subscription Plans 页面，你可以对比 Free、Premium、Luxury 等订阅套餐的月付/年付价格与每月 AI 额度，使用已保存的支付卡或新卡一键结账并自动生成官方收据。",
+      "answer_en": "Subscription Plans lets you compare Free, Premium, and Luxury tiers with monthly/annual pricing and monthly AI quotas, and checkout securely to generate official receipts."
+    },
+    {
+      "key": "transactions",
+      "title": "Transactions",
+      "keywords": ["transaction", "交易", "收据", "receipt no", "账单记录"],
+      "answer_zh": "在 Transactions 页面，你可以按日期、月份、状态或收据编号搜索个人全部订阅付款记录，并随时点击 View Receipt 查看和打印官方收据。",
+      "answer_en": "Transactions lists your subscription payment history with search, status/date filters, and printable official receipts."
+    },
+    {
+      "key": "profile",
+      "title": "Profile & Security",
+      "keywords": ["profile", "个人资料", "密码", "登出", "logout", "auto logout", "1小时", "jwt", "remember me", "安全"],
+      "answer_zh": "在 Profile & Security 页面，点击 Edit Profile 即可修改并更新姓名、用户名、邮箱、手机号和默认货币，也可以随时更换密码（至少 8 位且包含大小写字母、数字和特殊符号）。系统采用 JWT Access + Refresh Token，如果连续 1 小时无任何操作会自动安全登出，保护你的财务数据。",
+      "answer_en": "In Profile & Security, click Edit Profile to update your name, username, email, phone, and currency, or change your password (min 8 chars with upper, lower, number, and symbol). Sessions use JWT Access + Refresh Tokens with automatic 1-hour idle logout."
+    }
+  ]
+}

@@ -1,0 +1,500 @@
+/**
+ * 文件说明：好友分账模块控制器（支持整单分账或多项明细行分账、实时付款通知、7 天逾期提醒与审计日志）
+ */
+
+const pool = require('../../config/db');
+const splitsDb = require('../db/splits.db');
+const { toSplitDto } = require('../model/splits.model');
+const { getExpenseById } = require('../../expenses/db/expenses.db');
+const { findFriendRecordById } = require('../../friends/db/friends.db');
+const { createNotification } = require('../../notifications/db/notifications.db');
+const { insertAuditLog } = require('../../audit/db/audit.db');
+const { isValidUuid } = require('../../middleware/security');
+const { generateSplitPaymentKit } = require('../services/duitnowQr.service');
+
+// 1. 分页查询好友分账列表（包含超过 7 天未付款的顶部红框列表）
+async function getSplits(req, res) {
+  try {
+    const result = await splitsDb.listSplitsForUser(req.user.id, {
+      tab: String(req.query.tab || 'owed_to_me').trim(),
+      search: String(req.query.search || '').trim(),
+      status: String(req.query.status || '').trim(),
+      category: String(req.query.category || '').trim(),
+      month: String(req.query.month || '').trim(),
+      startDate: String(req.query.startDate || req.query.start_date || '').trim(),
+      endDate: String(req.query.endDate || req.query.end_date || '').trim(),
+      page: req.query.page,
+      limit: req.query.limit || 25,
+    });
+    return res.json({
+      splits: result.rows.map(toSplitDto),
+      overdue_splits: result.overdueSplits.map(toSplitDto),
+      counts: result.counts,
+      pagination: result.pagination,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 2. 创建好友分账（支持 split_mode = 'full' 整笔支出 或 'items' 勾选 1 个或多个明细行）
+async function createExpenseSplit(req, res) {
+  try {
+    const body = req.body || {};
+    const expenseId = body.expense_id || body.expenseId;
+    const friendUserIdRaw = body.friend_user_id || body.friendUserId || null;
+    const friendRecordIdRaw = body.friend_record_id || body.friendRecordId || null;
+    const splitMode = String(body.split_mode || body.splitMode || 'items').toLowerCase() === 'full' ? 'full' : 'items';
+    const selectedItemIds = Array.isArray(body.selected_item_ids)
+      ? body.selected_item_ids
+      : Array.isArray(body.selectedItemIds)
+      ? body.selectedItemIds
+      : [];
+    const paymentMethod = String(body.payment_method || body.paymentMethod || 'cash').trim().toLowerCase();
+    const status = String(body.status || 'unpaid').trim().toLowerCase() === 'paid' ? 'paid' : 'unpaid';
+    const now = new Date();
+    const paymentDate = String(body.payment_date || body.paymentDate || now.toISOString().slice(0, 10)).slice(0, 10);
+    const paymentTime = String(body.time || body.payment_time || now.toTimeString().slice(0, 8)).slice(0, 20);
+    const paymentNote = String(body.payment_note || body.paymentNote || '').trim();
+
+    if (!expenseId || !isValidUuid(expenseId)) {
+      return res.status(400).json({ error: 'A Valid Expense Record Is Required.' });
+    }
+
+    const expense = await getExpenseById(expenseId, req.user.id);
+    if (!expense) {
+      return res.status(404).json({ error: 'Expense Record Not Found.' });
+    }
+
+    // 解析被分账的好友信息（支持注册用户或 Friend Records 好友通讯录）
+    let friendUserId = null;
+    let friendRecordId = null;
+    let friendName = String(body.friend_name || body.friendName || '').trim().toLowerCase();
+
+    if (friendUserIdRaw && isValidUuid(friendUserIdRaw)) {
+      if (friendUserIdRaw === req.user.id) {
+        return res.status(400).json({ error: 'You Cannot Tag Your Own Account In A Split.' });
+      }
+      const fRes = await pool.query('SELECT id, full_name FROM users WHERE id = $1 LIMIT 1', [friendUserIdRaw]);
+      if (!fRes.rows[0]) {
+        return res.status(404).json({ error: 'Tagged Friend Account Not Found.' });
+      }
+      friendUserId = fRes.rows[0].id;
+      friendName = String(fRes.rows[0].full_name).trim().toLowerCase();
+    } else if (friendRecordIdRaw && isValidUuid(friendRecordIdRaw)) {
+      const fRec = await findFriendRecordById(friendRecordIdRaw, req.user.id);
+      if (!fRec) {
+        return res.status(404).json({ error: 'Selected Friend Record Not Found.' });
+      }
+      friendRecordId = fRec.id;
+      friendUserId = fRec.linked_user_id || null;
+      friendName = String(fRec.friend_name).trim().toLowerCase();
+    }
+
+    if (!friendName) {
+      return res.status(400).json({ error: 'Please Select A Friend Account Or Friend Record.' });
+    }
+
+    // 计算整单或多项明细行金额
+    let itemsLine = [];
+    let originalTotalPrice = 0;
+    let totalTax = 0;
+    let totalPrice = 0;
+
+    if (splitMode === 'full') {
+      if (expense.items_line.length > 0) {
+        itemsLine = expense.items_line.map((it) => ({
+          id: it.id,
+          items_name: String(it.items_name).toLowerCase(),
+          quantity: Number(it.quantity),
+          original_price: Number(it.original_price),
+          tax: Number(it.tax),
+          total_price: Number(it.total_price),
+        }));
+      } else {
+        itemsLine = [
+          {
+            id: expense.id,
+            items_name: String(expense.items_name).toLowerCase(),
+            quantity: 1,
+            original_price: Number(expense.original_total_price),
+            tax: Number(expense.total_tax),
+            total_price: Number(expense.total_price),
+          },
+        ];
+      }
+      originalTotalPrice = Number(expense.original_total_price);
+      totalTax = Number(expense.total_tax);
+      totalPrice = Number(expense.total_price);
+    } else {
+      if (selectedItemIds.length === 0 || expense.items_line.length === 0) {
+        return res.status(400).json({ error: 'Please Select At Least One Line Item Or Switch To Full Expense Mode.' });
+      }
+      const idSet = new Set(selectedItemIds);
+      const picked = expense.items_line.filter((it) => idSet.has(it.id));
+      if (picked.length === 0) {
+        return res.status(400).json({ error: 'No Valid Expense Line Items Were Selected.' });
+      }
+      itemsLine = picked.map((it) => ({
+        id: it.id,
+        items_name: String(it.items_name).toLowerCase(),
+        quantity: Number(it.quantity),
+        original_price: Number(it.original_price),
+        tax: Number(it.tax),
+        total_price: Number(it.total_price),
+      }));
+      originalTotalPrice = Number(
+        itemsLine.reduce((sum, it) => sum + it.quantity * it.original_price, 0).toFixed(2)
+      );
+      totalTax = Number(itemsLine.reduce((sum, it) => sum + it.tax, 0).toFixed(2));
+      totalPrice = Number(itemsLine.reduce((sum, it) => sum + it.total_price, 0).toFixed(2));
+    }
+
+    const created = await splitsDb.createSplit({
+      expense_id: expense.id,
+      owner_user_id: req.user.id,
+      friend_user_id: friendUserId,
+      friend_record_id: friendRecordId,
+      friend_name: friendName,
+      items_name: String(expense.items_name).toLowerCase(),
+      category: String(expense.category).toLowerCase(),
+      payment_date: paymentDate,
+      payment_time: paymentTime,
+      original_total_price: originalTotalPrice,
+      total_tax: totalTax,
+      total_price: totalPrice,
+      payment_method: paymentMethod,
+      status,
+      split_mode: splitMode,
+      items_line: itemsLine,
+      currency: expense.currency || 'MYR',
+      payment_note: paymentNote,
+    });
+
+    // 若被标记的好友是已注册账号，立即发送「朋友邀请你付款」通知
+    if (friendUserId) {
+      await createNotification({
+        userId: friendUserId,
+        type: 'split_tagged',
+        title: `Tagged To Pay By ${req.user.fullName}`,
+        message: `${req.user.fullName} Tagged You To Pay ${expense.currency} ${totalPrice.toFixed(
+          2
+        )} For ${expense.items_name} (${splitMode === 'full' ? 'Full Expense' : `${itemsLine.length} Item(s)`}).`,
+        relatedId: created.id,
+      });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Friend Splits',
+      action: 'Created',
+      target: `Split ${friendName} - ${expense.items_name}`,
+      details: `Tagged ${friendName} (${splitMode} mode, ${itemsLine.length} items, total ${expense.currency} ${totalPrice.toFixed(2)}, status=${status}).`,
+    });
+
+    const full = await splitsDb.findSplitWithDetails(created.id);
+    return res.status(201).json({
+      message: `Friend Split Created For ${friendName} (${expense.currency} ${totalPrice.toFixed(2)}) Successfully.`,
+      split: toSplitDto(full),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 3. 编辑好友分账（可修改支付方式、状态、付款日期时间与备注）
+async function updateExpenseSplit(req, res) {
+  try {
+    const existing = await splitsDb.findSplitWithDetails(req.params.id);
+    if (!existing || existing.owner_user_id !== req.user.id) {
+      return res.status(404).json({ error: 'Split Record Not Found.' });
+    }
+
+    const body = req.body || {};
+    const status = body.status ? (String(body.status).toLowerCase() === 'paid' ? 'paid' : 'unpaid') : undefined;
+    const paymentMethod = body.payment_method ? String(body.payment_method).trim().toLowerCase() : undefined;
+
+    await splitsDb.updateSplit(req.params.id, req.user.id, {
+      friend_name: body.friend_name ? String(body.friend_name).trim().toLowerCase() : undefined,
+      payment_date: body.payment_date ? String(body.payment_date).slice(0, 10) : undefined,
+      payment_time: body.time || body.payment_time || undefined,
+      payment_method: paymentMethod,
+      status,
+      payment_note: body.payment_note !== undefined ? String(body.payment_note).trim() : undefined,
+    });
+
+    const updated = await splitsDb.findSplitWithDetails(req.params.id);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Friend Splits',
+      action: 'Updated',
+      target: `Split ${updated.friend_name} - ${updated.items_name}`,
+      details: `Updated split ${updated.id} (status=${updated.status}, method=${updated.payment_method}).`,
+    });
+
+    return res.json({
+      message: 'Friend Split Updated Successfully.',
+      split: toSplitDto(updated),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 4. 标记分账已付款并发送即时通知
+async function paySplit(req, res) {
+  try {
+    const split = await splitsDb.findSplitWithDetails(req.params.id);
+    if (!split) {
+      return res.status(404).json({ error: 'Split Record Not Found.' });
+    }
+    if (split.friend_user_id !== req.user.id && split.owner_user_id !== req.user.id) {
+      return res.status(403).json({ error: 'You Do Not Have Permission To Update This Split.' });
+    }
+    if (String(split.status).toLowerCase() === 'paid') {
+      return res.status(400).json({ error: 'This Split Has Already Been Marked As Paid.' });
+    }
+
+    const paymentNote = String(req.body?.payment_note || req.body?.paymentNote || '').trim();
+    const paymentMethod = req.body?.payment_method ? String(req.body.payment_method).trim().toLowerCase() : null;
+    await splitsDb.markSplitPaid(split.id, { paymentNote, paymentMethod });
+
+    // 发送「好友已付款」通知给账单发起人或确认通知给好友
+    if (split.friend_user_id === req.user.id) {
+      await createNotification({
+        userId: split.owner_user_id,
+        type: 'split_paid',
+        title: `Friend Already Paid: ${split.friend_name || req.user.fullName}`,
+        message: `${req.user.fullName} Paid ${split.currency} ${Number(split.total_price).toFixed(
+          2
+        )} For ${split.items_name}.${paymentNote ? ` Note: ${paymentNote}` : ''}`,
+        relatedId: split.id,
+      });
+    } else if (split.friend_user_id) {
+      await createNotification({
+        userId: split.friend_user_id,
+        type: 'split_paid',
+        title: `Payment Confirmed By ${split.owner_name || req.user.fullName}`,
+        message: `${req.user.fullName} Confirmed Receipt Of ${split.currency} ${Number(
+          split.total_price
+        ).toFixed(2)} For ${split.items_name}.`,
+        relatedId: split.id,
+      });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Friend Splits',
+      action: 'Paid',
+      target: `Split ${split.friend_name} - ${split.items_name}`,
+      details: `Marked split ${split.id} as paid (${split.currency} ${Number(split.total_price).toFixed(2)}).`,
+    });
+
+    const updated = await splitsDb.findSplitWithDetails(split.id);
+    return res.json({
+      message: 'Split Marked As Paid And Notification Sent Successfully.',
+      split: toSplitDto(updated),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 5. 发送好友付款提醒通知
+async function remindSplit(req, res) {
+  try {
+    const split = await splitsDb.findSplitWithDetails(req.params.id);
+    if (!split || split.owner_user_id !== req.user.id) {
+      return res.status(404).json({ error: 'Split Record Not Found.' });
+    }
+    if (String(split.status).toLowerCase() === 'paid') {
+      return res.status(400).json({ error: 'This Split Is Already Paid.' });
+    }
+    if (split.friend_user_id) {
+      await createNotification({
+        userId: split.friend_user_id,
+        type: 'split_reminder',
+        title: `Payment Reminder From ${req.user.fullName}`,
+        message: `Reminder: ${split.currency} ${Number(split.total_price).toFixed(2)} Is Still Unpaid For ${split.items_name}.`,
+        relatedId: split.id,
+      });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Friend Splits',
+      action: 'Reminder',
+      target: `Split ${split.friend_name}`,
+      details: `Sent payment reminder for ${split.items_name} (${split.currency} ${Number(split.total_price).toFixed(2)}).`,
+    });
+
+    return res.json({ message: `Payment Reminder Sent To ${split.friend_name} Successfully.` });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 6. 删除好友分账记录
+async function removeSplit(req, res) {
+  try {
+    const existing = await splitsDb.findSplitWithDetails(req.params.id);
+    if (!existing || existing.owner_user_id !== req.user.id) {
+      return res.status(404).json({ error: 'Split Record Not Found.' });
+    }
+    await splitsDb.deleteSplit(req.params.id, req.user.id);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Friend Splits',
+      action: 'Deleted',
+      target: `Split ${existing.friend_name} - ${existing.items_name}`,
+      details: `Deleted friend split ${existing.id}.`,
+    });
+
+    return res.json({ message: 'Split Record Removed Successfully.' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 7. 生成 DuitNow QR 二维码、分享付款链接与 WhatsApp 一键催款链接
+async function getSplitShareQr(req, res) {
+  try {
+    const split = await splitsDb.findSplitWithDetails(req.params.id);
+    if (!split) return res.status(404).json({ error: 'Split Record Not Found.' });
+    if (split.owner_user_id !== req.user.id && split.friend_user_id !== req.user.id) {
+      return res.status(403).json({ error: 'You Do Not Have Permission To Share This Split.' });
+    }
+    if (!split.share_token) {
+      split.share_token = await splitsDb.ensureSplitShareToken(split.id);
+    }
+
+    const kit = await generateSplitPaymentKit({
+      split,
+      ownerName: split.owner_name || req.user.fullName,
+      duitnowId: split.owner_duitnow_id || split.owner_phone || '',
+      frontendBaseUrl: process.env.FRONTEND_URL || 'http://localhost:3000',
+    });
+
+    return res.json({
+      split: toSplitDto(split),
+      ...kit,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 8. 免登录公开查看好友分账单与 DuitNow 二维码（严格仅返回该分账脱敏账单，绝不泄露用户隐私）
+async function getPublicSplitByToken(req, res) {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!/^[a-f0-9]{16,64}$/i.test(token)) {
+      return res.status(400).json({ error: 'Invalid Payment Share Link.' });
+    }
+    const split = await splitsDb.findSplitByShareToken(token);
+    if (!split) return res.status(404).json({ error: 'Shared Payment Link Not Found Or Expired.' });
+
+    const kit = await generateSplitPaymentKit({
+      split,
+      ownerName: split.owner_name || 'Tracker System User',
+      duitnowId: split.owner_duitnow_id || split.owner_phone || '',
+      frontendBaseUrl: process.env.FRONTEND_URL || 'http://localhost:3000',
+    });
+
+    const dto = toSplitDto(split);
+    return res.json({
+      split: {
+        id: dto.id,
+        owner_name: dto.owner_name,
+        friend_name: dto.friend_name,
+        items_name: dto.items_name,
+        category: dto.category,
+        payment_date: dto.payment_date,
+        time: dto.time,
+        original_total_price: dto.original_total_price,
+        total_tax: dto.total_tax,
+        total_price: dto.total_price,
+        currency: dto.currency,
+        payment_method: dto.payment_method,
+        status: dto.status,
+        split_mode: dto.split_mode,
+        items_line: dto.items_line,
+        paid_at: dto.paid_at,
+      },
+      qr_data_url: kit.qr_data_url,
+      duitnow_id: kit.duitnow_id,
+      reference: kit.reference,
+      whatsapp_url: kit.whatsapp_url,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 9. 好友通过公开分享链接一键确认已通过 DuitNow 付款并即时通知账单发起人
+async function confirmPublicSplitPaid(req, res) {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!/^[a-f0-9]{16,64}$/i.test(token)) {
+      return res.status(400).json({ error: 'Invalid Payment Share Link.' });
+    }
+    const split = await splitsDb.findSplitByShareToken(token);
+    if (!split) return res.status(404).json({ error: 'Shared Payment Link Not Found.' });
+    if (String(split.status).toLowerCase() === 'paid') {
+      return res.json({ message: 'This Split Has Already Been Paid.', status: 'paid' });
+    }
+
+    const payerNote = String(req.body?.payment_note || 'Paid via DuitNow QR Share Link').trim().slice(0, 200);
+    await splitsDb.markSplitPaid(split.id, { paymentNote: payerNote, paymentMethod: 'duitnow' });
+
+    await createNotification({
+      userId: split.owner_user_id,
+      type: 'split_paid',
+      title: `DuitNow Payment Received: ${split.friend_name}`,
+      message: `${split.friend_name} confirmed DuitNow payment of ${split.currency} ${Number(split.total_price).toFixed(2)} for ${split.items_name} via your share link. Note: ${payerNote}`,
+      relatedEntityType: 'split',
+      relatedEntityId: split.id,
+    });
+
+    await insertAuditLog({
+      actorUserId: split.owner_user_id,
+      actor: `Public Pay Link (${split.friend_name})`,
+      role: 'friend_guest',
+      module: 'Friend Splits',
+      action: 'DuitNow Paid',
+      target: `Split ${split.friend_name} - ${split.items_name}`,
+      details: `Confirmed DuitNow payment via public link (${split.currency} ${Number(split.total_price).toFixed(2)}).`,
+    });
+
+    return res.json({
+      message: 'Payment Confirmed! The Bill Owner Has Been Notified.',
+      status: 'paid',
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+module.exports = {
+  getSplits,
+  createExpenseSplit,
+  updateExpenseSplit,
+  paySplit,
+  remindSplit,
+  removeSplit,
+  getSplitShareQr,
+  getPublicSplitByToken,
+  confirmPublicSplitPaid,
+};

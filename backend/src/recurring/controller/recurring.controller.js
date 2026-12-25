@@ -1,0 +1,158 @@
+/**
+ * 文件说明：周期性账单与自动订阅识别控制器
+ */
+
+const recurringDb = require('../db/recurring.db');
+const { insertAuditLog } = require('../../audit/db/audit.db');
+const { cacheDelPrefix } = require('../../config/cache');
+
+async function list(req, res) {
+  try {
+    const [rules, detected] = await Promise.all([
+      recurringDb.listRules(req.user.id, {
+        entryType: req.query.entry_type || 'all',
+        status: req.query.status || 'all',
+        search: req.query.search || '',
+      }),
+      recurringDb.detectRecurringCandidates(req.user.id),
+    ]);
+
+    const monthlyCommitted = Number(
+      rules
+        .filter((r) => r.status === 'active' && r.entry_type === 'expense')
+        .reduce((sum, r) => {
+          if (r.frequency === 'daily') return sum + r.amount * 30;
+          if (r.frequency === 'weekly') return sum + r.amount * 4.33;
+          if (r.frequency === 'yearly') return sum + r.amount / 12;
+          return sum + r.amount;
+        }, 0)
+        .toFixed(2)
+    );
+
+    const monthlyIncome = Number(
+      rules
+        .filter((r) => r.status === 'active' && r.entry_type === 'income')
+        .reduce((sum, r) => {
+          if (r.frequency === 'daily') return sum + r.amount * 30;
+          if (r.frequency === 'weekly') return sum + r.amount * 4.33;
+          if (r.frequency === 'yearly') return sum + r.amount / 12;
+          return sum + r.amount;
+        }, 0)
+        .toFixed(2)
+    );
+
+    return res.json({
+      rules,
+      detected_subscriptions: detected,
+      summary: {
+        active_rules: rules.filter((r) => r.status === 'active').length,
+        monthly_committed_expense: monthlyCommitted,
+        monthly_recurring_income: monthlyIncome,
+        detected_count: detected.length,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function create(req, res) {
+  try {
+    const created = await recurringDb.createRule(req.user.id, req.validatedBody || req.body);
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Recurring Bills',
+      action: 'Created',
+      target: created.rule_name,
+      details: `Added ${created.frequency} ${created.entry_type} rule: ${created.currency} ${created.amount.toFixed(2)}, next run ${created.next_run_date}.`,
+    });
+    return res.status(201).json({ message: 'Recurring Rule Created Successfully.', rule: created });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function update(req, res) {
+  try {
+    const updated = await recurringDb.updateRule(req.params.id, req.user.id, req.validatedBody || req.body);
+    if (!updated) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Recurring Bills',
+      action: 'Updated',
+      target: updated.rule_name,
+      details: `Updated rule status=${updated.status}, amount=${updated.currency} ${updated.amount.toFixed(2)}.`,
+    });
+    return res.json({ message: 'Recurring Rule Updated Successfully.', rule: updated });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function remove(req, res) {
+  try {
+    const ok = await recurringDb.deleteRule(req.params.id, req.user.id);
+    if (!ok) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Recurring Bills',
+      action: 'Deleted',
+      target: `Rule ${req.params.id.slice(0, 8)}`,
+      details: 'Deleted recurring bill rule.',
+    });
+    return res.json({ message: 'Recurring Rule Deleted Successfully.' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function runNow(req, res) {
+  try {
+    const rule = await recurringDb.getRuleById(req.params.id, req.user.id);
+    if (!rule) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    const result = await recurringDb.executeRuleNow(rule);
+    await cacheDelPrefix(`dash:${req.user.id}`);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Recurring Bills',
+      action: 'Executed',
+      target: rule.rule_name,
+      details: `Generated ${rule.entry_type} entry ${result.createdRecord.id.slice(0, 8)} (${rule.currency} ${rule.amount.toFixed(2)}).`,
+    });
+
+    return res.json({
+      message: `Recurring ${rule.entry_type === 'income' ? 'Income' : 'Expense'} Generated & Saved To Database.`,
+      ...result,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function runDue(req, res) {
+  try {
+    const executed = await recurringDb.processDueRecurringRules(req.user.id);
+    await cacheDelPrefix(`dash:${req.user.id}`);
+    return res.json({
+      message:
+        executed.length > 0
+          ? `Processed ${executed.length} Due Recurring Rule(s) Into Database.`
+          : 'No Due Recurring Rules Right Now.',
+      count: executed.length,
+      executed,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+module.exports = { list, create, update, remove, runNow, runDue };

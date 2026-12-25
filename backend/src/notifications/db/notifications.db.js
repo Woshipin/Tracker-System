@@ -1,0 +1,101 @@
+/**
+ * 文件说明：通知中心数据库查询层（支持 1M+ 分页、最新记录置顶与未读统计）
+ */
+
+const pool = require('../../config/db');
+
+// 1. 新增系统或好友分账通知
+async function createNotification({ userId, type = 'system', title, message, relatedId = '', relatedEntityId = '' }) {
+  const { rows } = await pool.query(
+    `INSERT INTO notifications (user_id, type, title, message, related_id)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING *`,
+    [userId, type, title, message, String(relatedId || relatedEntityId || '')]
+  );
+  return rows[0];
+}
+
+// 2. 分页筛选查询用户通知（最新数据永远排在最上面）
+async function listUserNotifications(
+  userId,
+  { search = '', status = '', month = '', startDate = '', endDate = '', page = 1, limit = 25 } = {}
+) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
+  const safePage = Math.max(Number(page) || 1, 1);
+  const offset = (safePage - 1) * safeLimit;
+
+  const params = [userId];
+  const conditions = ['user_id = $1'];
+
+  if (search && search.trim()) {
+    params.push(`%${search.trim()}%`);
+    const idx = params.length;
+    conditions.push(`(title ILIKE $${idx} OR message ILIKE $${idx})`);
+  }
+  if (status === 'Unread') {
+    conditions.push('is_read = FALSE');
+  } else if (status === 'Read') {
+    conditions.push('is_read = TRUE');
+  }
+  if (month) {
+    params.push(month);
+    conditions.push(`TO_CHAR(created_at, 'YYYY-MM') = $${params.length}`);
+  }
+  if (startDate) {
+    params.push(startDate);
+    conditions.push(`created_at::date >= $${params.length}::date`);
+  }
+  if (endDate) {
+    params.push(endDate);
+    conditions.push(`created_at::date <= $${params.length}::date`);
+  }
+
+  const where = `WHERE ${conditions.join(' AND ')}`;
+
+  const [countRes, dataRes, unreadRes] = await Promise.all([
+    pool.query(`SELECT COUNT(*)::bigint AS total FROM notifications ${where}`, params),
+    pool.query(
+      `SELECT * FROM notifications ${where}
+       ORDER BY created_at DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, safeLimit, offset]
+    ),
+    pool.query(
+      'SELECT COUNT(*)::int AS unread FROM notifications WHERE user_id = $1 AND is_read = FALSE',
+      [userId]
+    ),
+  ]);
+
+  const total = Number(countRes.rows[0]?.total || 0);
+  return {
+    unreadCount: unreadRes.rows[0]?.unread || 0,
+    items: dataRes.rows,
+    pagination: {
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.max(Math.ceil(total / safeLimit), 1),
+    },
+  };
+}
+
+// 3. 标记单条通知已读
+async function markNotificationRead(id, userId) {
+  const { rows } = await pool.query(
+    'UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2 RETURNING *',
+    [id, userId]
+  );
+  return rows[0] || null;
+}
+
+// 4. 标记全部通知已读
+async function markAllNotificationsRead(userId) {
+  await pool.query('UPDATE notifications SET is_read = TRUE WHERE user_id = $1 AND is_read = FALSE', [userId]);
+}
+
+module.exports = {
+  createNotification,
+  listUserNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+};

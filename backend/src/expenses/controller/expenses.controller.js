@@ -1,0 +1,260 @@
+/**
+ * 文件说明：支出模块控制器（CRUD + AI 收据扫描 + 语音/WhatsApp 快捷记账 + 多币种实时换算 + 预算超速预警联动）
+ */
+
+const expensesDb = require('../db/expenses.db');
+const { toExpenseDto, normalizeExpensePayload } = require('../model/expenses.model');
+const { assertAndConsumeAiQuota, scanExpenseReceipt } = require('../../services/gemini.service');
+const { parseQuickTransactionText } = require('../services/quickParser.service');
+const { convertToMyr } = require('../../fx/services/fx.service');
+const { cacheDelPrefix } = require('../../config/cache');
+const { enqueueJob } = require('../../services/queue.service');
+const { insertAuditLog } = require('../../audit/db/audit.db');
+
+// 1. 分页/游标查询支出列表
+async function listExpenses(req, res) {
+  try {
+    const result = await expensesDb.listUserExpenses(req.user.id, {
+      search: String(req.query.search || '').trim(),
+      category: String(req.query.category || '').trim(),
+      paymentMethod: String(req.query.payment_method || req.query.paymentMethod || '').trim(),
+      source: String(req.query.source || '').trim(),
+      taxReliefCategory: String(req.query.tax_relief_category || '').trim(),
+      month: String(req.query.month || '').trim(),
+      startDate: String(req.query.startDate || req.query.start_date || '').trim(),
+      endDate: String(req.query.endDate || req.query.end_date || '').trim(),
+      page: req.query.page,
+      limit: req.query.limit || 25,
+      cursor: String(req.query.cursor || '').trim(),
+    });
+    return res.json({
+      expenses: result.rows.map(toExpenseDto),
+      pagination: result.pagination,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 2. 新增支出记录（自动换算外币至 MYR 并异步触发预算超速预警检测）
+async function createExpense(req, res) {
+  try {
+    const data = normalizeExpensePayload({
+      ...(req.body || {}),
+      currency: req.body?.currency || req.user.currency || 'MYR',
+    });
+
+    if (!data.items_name) {
+      return res.status(400).json({ error: 'Items Name Is Required.' });
+    }
+    if (data.total_price <= 0 && data.items_line.length === 0) {
+      return res.status(400).json({ error: 'Total Price Must Be Greater Than 0 Or Include At Least One Line Item.' });
+    }
+
+    const fx = await convertToMyr(data.total_price, data.currency);
+    data.exchange_rate = fx.exchange_rate;
+    data.base_amount_myr = fx.base_amount_myr;
+
+    const saved = await expensesDb.createExpenseWithItems(req.user.id, data);
+    await cacheDelPrefix(`dash:${req.user.id}`);
+    await enqueueJob('check_budget_pace_alerts', {
+      userId: req.user.id,
+      month: String(data.date || '').slice(0, 7),
+    });
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Expenses',
+      action: 'Created',
+      target: `Expense ${saved.items_name}`,
+      details: `Created expense (${saved.category}, ${saved.currency} ${Number(saved.total_price).toFixed(2)} = MYR ${Number(saved.base_amount_myr).toFixed(2)}, taxTag=${saved.tax_relief_category}).`,
+    });
+
+    return res.status(201).json({
+      message: 'Expense Record Saved Successfully.',
+      expense: toExpenseDto(saved),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 3. 更新支出记录
+async function updateExpense(req, res) {
+  try {
+    const data = normalizeExpensePayload({
+      ...(req.body || {}),
+      currency: req.body?.currency || req.user.currency || 'MYR',
+    });
+
+    if (!data.items_name) {
+      return res.status(400).json({ error: 'Items Name Is Required.' });
+    }
+
+    const fx = await convertToMyr(data.total_price, data.currency);
+    data.exchange_rate = fx.exchange_rate;
+    data.base_amount_myr = fx.base_amount_myr;
+
+    const updated = await expensesDb.updateExpenseWithItems(req.params.id, req.user.id, data);
+    if (!updated) {
+      return res.status(404).json({ error: 'Expense Record Not Found.' });
+    }
+
+    await cacheDelPrefix(`dash:${req.user.id}`);
+    await enqueueJob('check_budget_pace_alerts', {
+      userId: req.user.id,
+      month: String(data.date || '').slice(0, 7),
+    });
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Expenses',
+      action: 'Updated',
+      target: `Expense ${updated.items_name}`,
+      details: `Updated expense ${updated.id} (${updated.currency} ${Number(updated.total_price).toFixed(2)}, taxTag=${updated.tax_relief_category}).`,
+    });
+
+    return res.json({
+      message: 'Expense Record Updated Successfully.',
+      expense: toExpenseDto(updated),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 4. 删除支出记录
+async function removeExpense(req, res) {
+  try {
+    const existing = await expensesDb.getExpenseById(req.params.id, req.user.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Expense Record Not Found.' });
+    }
+    await expensesDb.deleteExpense(req.params.id, req.user.id);
+    await cacheDelPrefix(`dash:${req.user.id}`);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Expenses',
+      action: 'Deleted',
+      target: `Expense ${existing.items_name}`,
+      details: `Deleted expense record ${existing.id}.`,
+    });
+
+    return res.json({ message: 'Expense Record Deleted Successfully.' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 5. AI 收据图片 OCR 扫描并写入数据库
+async function aiScanExpense(req, res) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please Upload A Receipt Image (JPG, PNG, WebP, Or PDF).' });
+    }
+
+    const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'expense_ocr');
+    const extracted = await scanExpenseReceipt(req.file.buffer, req.file.mimetype);
+
+    const normalized = normalizeExpensePayload({
+      ...extracted,
+      source: 'ai_scan',
+      currency: extracted.currency || req.user.currency || 'MYR',
+    });
+    const fx = await convertToMyr(normalized.total_price, normalized.currency);
+    normalized.exchange_rate = fx.exchange_rate;
+    normalized.base_amount_myr = fx.base_amount_myr;
+
+    const autoSave = String(req.body?.autoSave || 'true') === 'true';
+    let savedExpense = null;
+    if (autoSave) {
+      const saved = await expensesDb.createExpenseWithItems(req.user.id, normalized);
+      savedExpense = toExpenseDto(saved);
+      await cacheDelPrefix(`dash:${req.user.id}`);
+      await enqueueJob('check_budget_pace_alerts', {
+        userId: req.user.id,
+        month: String(normalized.date || '').slice(0, 7),
+      });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Expenses',
+      action: 'AI Scan',
+      target: `Receipt ${normalized.items_name}`,
+      details: `AI receipt scan extracted ${normalized.items_line.length} line items (total ${normalized.currency} ${normalized.total_price.toFixed(2)}).`,
+    });
+
+    return res.status(201).json({
+      message: autoSave
+        ? 'AI Receipt Scan Completed And Saved To Database Successfully.'
+        : 'AI Receipt Scan Completed. Review Extracted Details Below.',
+      extracted: normalized,
+      expense: savedExpense,
+      aiQuota: quota,
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ error: err.message });
+  }
+}
+
+// 6. 免费语音 / WhatsApp 快捷记账解析（支持预览或直接入库）
+async function quickParseExpense(req, res) {
+  try {
+    const { text, auto_save = false } = req.validatedBody || req.body || {};
+    const parsed = await parseQuickTransactionText(text, 'expense');
+    if (parsed.total_price <= 0) {
+      return res.status(400).json({
+        error: 'Could Not Detect An Amount. Try Saying e.g. "Nasi Lemak RM 15.50 DuitNow".',
+      });
+    }
+
+    let savedExpense = null;
+    if (auto_save) {
+      const saved = await expensesDb.createExpenseWithItems(req.user.id, parsed);
+      savedExpense = toExpenseDto(saved);
+      await cacheDelPrefix(`dash:${req.user.id}`);
+      await enqueueJob('check_budget_pace_alerts', {
+        userId: req.user.id,
+        month: String(parsed.date || '').slice(0, 7),
+      });
+      await insertAuditLog({
+        actorUserId: req.user.id,
+        actor: `${req.user.fullName} (${req.user.email})`,
+        role: req.user.role,
+        module: 'Expenses',
+        action: 'Voice/WhatsApp Quick Log',
+        target: `Expense ${parsed.items_name}`,
+        details: `Quick logged ${parsed.currency} ${parsed.total_price.toFixed(2)} from voice/WhatsApp note.`,
+      });
+    }
+
+    return res.status(auto_save ? 201 : 200).json({
+      message: auto_save
+        ? 'Voice / WhatsApp Expense Parsed And Saved To Database.'
+        : 'Voice / WhatsApp Note Parsed Successfully.',
+      parsed,
+      expense: savedExpense,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+module.exports = {
+  listExpenses,
+  createExpense,
+  updateExpense,
+  removeExpense,
+  aiScanExpense,
+  quickParseExpense,
+};

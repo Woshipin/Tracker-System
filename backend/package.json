@@ -1,0 +1,59 @@
+{
+  "name": "tracker-system-backend",
+  "version": "2.0.0",
+  "description": "Tracker System App SaaS Backend (Node.js + Express + PostgreSQL + Multi-Provider Free AI)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "db:create": "node src/config/setupDb.js",
+    "db:clear": "node src/config/clearData.js",
+    "migrate:auth": "node src/auth/db/migration.js",
+    "migrate:roles": "node src/roles/db/migration.js",
+    "migrate:plans": "node src/plans/db/migration.js",
+    "migrate:subscriptions": "node src/subscriptions/db/migration.js",
+    "migrate:expenses": "node src/expenses/db/migration.js",
+    "migrate:income": "node src/income/db/migration.js",
+    "migrate:friends": "node src/friends/db/migration.js",
+    "migrate:splits": "node src/splits/db/migration.js",
+    "migrate:notifications": "node src/notifications/db/migration.js",
+    "migrate:chat": "node src/chat/db/migration.js",
+    "migrate:audit": "node src/audit/db/migration.js",
+    "migrate:all": "node src/config/migrateAll.js",
+    "test:unit": "node --test --test-concurrency=1 src/qa/unit.test.js",
+    "test:integration": "node --test --test-concurrency=1 src/qa/integration.test.js",
+    "test:e2e": "node --test --test-concurrency=1 src/qa/e2e.test.js",
+    "test:features": "node --test --test-concurrency=1 src/qa/features_production.test.js",
+    "test:all": "node --test --test-concurrency=1 src/qa/unit.test.js src/qa/integration.test.js src/qa/e2e.test.js src/qa/features_production.test.js"
+  },
+  "keywords": [
+    "tracker-system",
+    "saas",
+    "express",
+    "postgresql",
+    "gemini-ai"
+  ],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@google/genai": "^1.28.0",
+    "bcryptjs": "^3.0.3",
+    "bullmq": "^6.9.2",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "ioredis": "^6.2.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.0.2",
+    "pdfkit": "^0.21.0",
+    "pg": "^8.20.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
