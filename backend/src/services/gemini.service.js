@@ -5,6 +5,7 @@
 
 const { GoogleGenAI } = require('@google/genai');
 const pool = require('../config/db');
+const { getUserEffectivePlan } = require('./entitlements.service');
 
 // 1. 获取当前账单月份（格式 YYYY-MM）
 function getCurrentBillingMonth() {
@@ -49,19 +50,9 @@ async function getUserAiQuotaStatus(userId, userRole) {
     };
   }
 
-  // 查询用户有效订阅套餐或对应角色默认套餐
-  const planRes = await pool.query(
-    `SELECT p.name, p.ai_monthly_limit
-     FROM plans p
-     LEFT JOIN subscriptions s ON s.plan_id = p.id AND s.user_id = $1 AND LOWER(s.status) = 'active'
-     WHERE s.id IS NOT NULL OR p.mapped_role = $2
-     ORDER BY (s.id IS NOT NULL) DESC, p.sort_order DESC
-     LIMIT 1`,
-    [userId, userRole]
-  );
-
-  const plan = planRes.rows[0] || { name: 'Free Plan', ai_monthly_limit: 5 };
-  const limit = Number(plan.ai_monthly_limit);
+  // 方案 B：直接通过统一权益引擎读取用户当前生效套餐（兼容任意新增自定义套餐）
+  const plan = await getUserEffectivePlan(userId, userRole);
+  const limit = Number(plan.aiMonthlyLimit);
   const usedRes = await pool.query(
     'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',
     [userId, billingMonth]
@@ -75,6 +66,7 @@ async function getUserAiQuotaStatus(userId, userRole) {
     limit,
     remaining: isUnlimited ? -1 : Math.max(0, limit - used),
     isUnlimited,
+    planId: plan.id,
     planName: plan.name,
     provider: getActiveAiProviderInfo(),
   };

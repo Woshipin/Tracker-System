@@ -9,6 +9,7 @@ const pool = require('../../config/db');
 const authDb = require('../db/auth.db');
 const { sanitizeUser, normalizeUsername } = require('../model/auth.model');
 const { getUserAiQuotaStatus } = require('../../services/gemini.service');
+const { resolveUserPagePermissions } = require('../../services/entitlements.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { SESSION_IDLE_TIMEOUT_MS } = require('../../middleware/protect');
 
@@ -61,20 +62,7 @@ async function issueSessionTokens(userRow, res) {
   return { sessionId, accessToken, refreshToken };
 }
 
-// 3. 查询角色允许访问的页面列表与当前订阅汇总
-async function getAllowedPagesForRole(role) {
-  const { rows } = await pool.query(
-    'SELECT page_key, page_label, is_admin_page, can_access FROM role_page_permissions WHERE role_key = $1 ORDER BY sort_order ASC',
-    [role]
-  );
-  return rows.map((r) => ({
-    pageKey: r.page_key,
-    pageLabel: r.page_label,
-    isAdminPage: r.is_admin_page,
-    canAccess: r.can_access,
-  }));
-}
-
+// 3. 查询当前用户结合角色与生效套餐（方案 B）后的实时页面权限与订阅汇总
 async function getActiveSubscriptionSummary(userId) {
   const { rows } = await pool.query(
     `SELECT id, plan_id, plan_name, billing_cycle, amount, status, auto_renew, started_at, expires_at, next_billing_at
@@ -101,14 +89,15 @@ async function getActiveSubscriptionSummary(userId) {
 }
 
 async function buildAuthPayload(userRow) {
-  const [allowedPages, aiQuota, activeSubscription] = await Promise.all([
-    getAllowedPagesForRole(userRow.role),
+  const [permResult, aiQuota, activeSubscription] = await Promise.all([
+    resolveUserPagePermissions(userRow.id, userRow.role),
     getUserAiQuotaStatus(userRow.id, userRow.role),
     getActiveSubscriptionSummary(userRow.id),
   ]);
   return {
     user: sanitizeUser(userRow),
-    allowedPages,
+    allowedPages: permResult.pages,
+    effectivePlan: permResult.effectivePlan,
     aiQuota,
     activeSubscription,
     idleTimeoutMs: SESSION_IDLE_TIMEOUT_MS,

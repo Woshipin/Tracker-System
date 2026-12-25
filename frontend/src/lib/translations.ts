@@ -758,7 +758,56 @@ export const TRANSLATIONS: Record<string, TranslationEntry> = {
   'Plan Created': { zh: '套餐已创建', ms: 'Pelan Dicipta' },
   'Plan Updated': { zh: '套餐已更新', ms: 'Pelan Dikemas Kini' },
   'Plan Deleted': { zh: '套餐已删除', ms: 'Pelan Dipadam' },
+  'Plan Access Updated': { zh: '套餐权限已更新', ms: 'Akses Pelan Dikemas Kini' },
+  'AI Financial Analysis Locked': { zh: 'AI 财务分析未解锁', ms: 'Analisis Kewangan AI Dikunci' },
+  'Upgrade Your Plan To Unlock AI Financial Analysis & Chatbot.': {
+    zh: '升级您的订阅套餐即可解锁 AI 财务分析与智能对话助手。',
+    ms: 'Naik Taraf Pelan Anda Untuk Membuka Analisis Kewangan AI & Chatbot.',
+  },
+  '/ Month': { zh: '/ 月', ms: '/ Bulan' },
+  '/ Year': { zh: '/ 年', ms: '/ Tahun' },
+  'Unlimited AI Credits': { zh: '无限 AI 额度', ms: 'Kredit AI Tanpa Had' },
   'Failed To Load Plans': { zh: '加载套餐失败', ms: 'Gagal Memuatkan Pelan' },
+  'Role Access Mode': { zh: '角色关联模式', ms: 'Mod Akses Peranan' },
+  'Custom Plan (No New Role Needed)': { zh: '自定义套餐（解耦，无需新建角色）', ms: 'Pelan Tersuai (Tiada Peranan Baharu Diperlukan)' },
+  'Custom Plan (Decoupled)': { zh: '自定义套餐（角色解耦）', ms: 'Pelan Tersuai (Terasing)' },
+  'Normal User (Default Tier)': { zh: '普通用户（默认层级）', ms: 'Pengguna Biasa (Tahap Lalai)' },
+  'Premium User (Default Tier)': { zh: '高级用户（默认层级）', ms: 'Pengguna Premium (Tahap Lalai)' },
+  'Luxury User (Default Tier)': { zh: '尊享用户（默认层级）', ms: 'Pengguna Luxury (Tahap Lalai)' },
+  'Select All': { zh: '全选', ms: 'Pilih Semua' },
+  'Basic Only': { zh: '仅基础页面', ms: 'Asas Sahaja' },
+  'Included Workspace Pages': { zh: '包含的工作区页面', ms: 'Halaman Ruang Kerja Disertakan' },
+  'No Workspace Pages Enabled': { zh: '未开启任何工作区页面', ms: 'Tiada Halaman Ruang Kerja Diaktifkan' },
+  'System Roles Matrix': { zh: '系统角色矩阵', ms: 'Matriks Peranan Sistem' },
+  'Plan Workspace Access (Unlimited Plans)': { zh: '套餐工作区权限（无限套餐）', ms: 'Akses Ruang Kerja Pelan (Pelan Tanpa Had)' },
+  'Search Plan Name...': { zh: '搜索套餐名称...', ms: 'Cari Nama Pelan...' },
+  'Search Plan Name Or Access Mode...': { zh: '搜索套餐名称或关联模式...', ms: 'Cari Nama Pelan Atau Mod Akses...' },
+  'Assigned Plan (Optional)': { zh: '指派套餐（可选）', ms: 'Pelan Ditetapkan (Pilihan)' },
+  'Keep Current / Default For Role': { zh: '保持当前 / 按角色默认套餐', ms: 'Kekalkan Semasa / Lalai Peranan' },
+  'Manage Unlimited SaaS Plans, AI Monthly Quotas & Per-Plan Workspace Page Access': {
+    zh: '无上限管理 SaaS 订阅套餐、每月 AI 额度及每个套餐独立的工作区页面权限',
+    ms: 'Urus Pelan SaaS Tanpa Had, Kuota AI Bulanan & Akses Halaman Ruang Kerja Mengikut Pelan',
+  },
+  'Control System Role Permissions & Unlimited Plan Workspace Access Independently': {
+    zh: '独立管理系统角色权限与无限自定义套餐的工作区页面访问权限',
+    ms: 'Kawal Kebenaran Peranan Sistem & Akses Ruang Kerja Pelan Tanpa Had Secara Berasingan',
+  },
+  'Decoupled Architecture: Create Unlimited Plans Without Adding New Roles': {
+    zh: '解耦架构：可无限创建新套餐，无需增加新角色',
+    ms: 'Seni Bina Terasing: Cipta Pelan Tanpa Had Tanpa Menambah Peranan Baharu',
+  },
+  'Subscribers On This Plan Automatically Unlock Checked Workspace Modules.': {
+    zh: '订阅此套餐的用户将自动解锁下方勾选的全部工作区模块。',
+    ms: 'Pelanggan Pelan Ini Secara Automatik Membuka Modul Ruang Kerja Yang Ditandakan.',
+  },
+  'Toggle Which Workspace Pages Each Subscription Plan Unlocks — Works For Built-In & Unlimited Custom Plans Without Adding New Roles.': {
+    zh: '勾选控制每个订阅套餐可解锁的工作区页面——支持内置及无限新增自定义套餐，无需新建角色。',
+    ms: 'Togol Halaman Ruang Kerja Yang Dibuka Oleh Setiap Pelan Langganan — Berfungsi Untuk Pelan Terbina & Tersuai Tanpa Had.',
+  },
+  'Roles Stay Clean & Fixed For Administration & Global Guardrails. Unlimited Custom Plans Manage Workspace Modules In The Plan Workspace Access Tab.': {
+    zh: '角色表保持简洁固定（用于后台管理与全局安全底线），无限自定义套餐的工作区页面请在「套餐工作区权限」标签页管理。',
+    ms: 'Peranan Kekal Kemas & Tetap Untuk Pentadbiran. Pelan Tersuai Tanpa Had Mengurus Modul Ruang Kerja Di Tab Akses Ruang Kerja Pelan.',
+  },
 
   // Subscriptions / Roles / Audit
   'Expires': { zh: '到期时间', ms: 'Tamat Tempoh' },
@@ -1051,6 +1100,47 @@ export function translateText(raw: string, lang: AppLanguage): string {
   if ((m = trimmed.match(/^Overdue(?: Unpaid)? Friend Splits(?:\s*\((\d+)\))?$/i))) {
     const suffix = m[1] ? ` (${m[1]})` : '';
     return lang === 'zh' ? `逾期超 7 天未还分账${suffix}` : `Kongsi Bil Rakan Tertunggak 7+ Hari${suffix}`;
+  }
+  // "15 / 15 Workspace Pages"
+  if ((m = trimmed.match(/^(\d+)\s*\/\s*(\d+)\s+Workspace Pages$/i))) {
+    return lang === 'zh' ? `${m[1]} / ${m[2]} 个工作区页面` : `${m[1]} / ${m[2]} Halaman Ruang Kerja`;
+  }
+  // "30 AI Scans / Mo"
+  if ((m = trimmed.match(/^(\d+)\s+AI Scans\s*\/\s*Mo$/i))) {
+    return lang === 'zh' ? `${m[1]} 次 AI 扫描 / 月` : `${m[1]} Imbasan AI / Bln`;
+  }
+  // "AI Quota: Unlimited / Month" or "AI Quota: 30 / Month"
+  if ((m = trimmed.match(/^AI Quota:\s*(.+?)\s*\/\s*Month$/i))) {
+    const val = /unlimited/i.test(m[1]) ? (lang === 'zh' ? '无限次' : 'Tanpa Had') : m[1];
+    return lang === 'zh' ? `AI 额度：${val} / 月` : `Kuota AI: ${val} / Bln`;
+  }
+  // "Renew Free Plan" / "Choose Starter Manual Plan"
+  if ((m = trimmed.match(/^Renew\s+(.+)$/i))) {
+    const planLabel = translateText(m[1], lang);
+    return lang === 'zh' ? `续订 ${planLabel}` : `Perbaharui ${planLabel}`;
+  }
+  if ((m = trimmed.match(/^Choose\s+(.+)$/i))) {
+    const planLabel = translateText(m[1], lang);
+    return lang === 'zh' ? `选择 ${planLabel}` : `Pilih ${planLabel}`;
+  }
+  // "Current Plan: Starter Manual Plan — Upgrade For More AI Credits & Modules"
+  if ((m = trimmed.match(/^Current Plan:\s*(.+?)\s*—\s*Upgrade For More AI Credits & Modules$/i))) {
+    const planLabel = translateText(m[1], lang);
+    return lang === 'zh'
+      ? `当前套餐：${planLabel} — 升级解锁更多 AI 额度与功能模块`
+      : `Pelan Semasa: ${planLabel} — Naik Taraf Untuk Lebih Kredit AI & Modul`;
+  }
+  // "Included Workspace Pages (15/15)"
+  if ((m = trimmed.match(/^Included Workspace Pages\s*\((\d+)\/(\d+)\)$/i))) {
+    return lang === 'zh' ? `包含的工作区页面 (${m[1]}/${m[2]})` : `Halaman Ruang Kerja Disertakan (${m[1]}/${m[2]})`;
+  }
+  // "Plan Workspace Access (4)"
+  if ((m = trimmed.match(/^Plan Workspace Access\s*\((\d+)\)$/i))) {
+    return lang === 'zh' ? `套餐工作区权限 (${m[1]})` : `Akses Ruang Kerja Pelan (${m[1]})`;
+  }
+  // "Subscription Plan Distribution (4 Plans)"
+  if ((m = trimmed.match(/^Subscription Plan Distribution\s*\((\d+)\s+Plans?\)$/i))) {
+    return lang === 'zh' ? `订阅套餐分布 (${m[1]} 个套餐)` : `Agihan Pelan Langganan (${m[1]} Pelan)`;
   }
   // "Executed: expense_add" / "Blocked (RBAC): expense_add"
   if ((m = trimmed.match(/^Executed:\s*(.+)$/i))) {

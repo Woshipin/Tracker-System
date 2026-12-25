@@ -156,7 +156,12 @@ async function checkoutSubscription(req, res) {
     );
     const newSub = subRes.rows[0];
 
-    if (req.user.role !== 'superadmin' && req.user.role !== 'admin') {
+    // 方案 B：仅当套餐映射了传统默认角色层级时同步更新 role；无限自定义套餐（mapped_role='custom'）保持账号原角色，权限与配额直接由 subscriptions.plan_id 决定
+    if (
+      req.user.role !== 'superadmin' &&
+      req.user.role !== 'admin' &&
+      ['normal_user', 'premium_user', 'luxury_user'].includes(plan.mapped_role)
+    ) {
       await client.query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [plan.mapped_role, req.user.id]);
     }
 
@@ -470,13 +475,37 @@ async function buildAdminOverviewPayload(filterArgs = {}) {
       subDb.getAdminTransactions(filterArgs),
       subDb.getAdminPaymentCards(filterArgs.search),
       pool.query(
-        `SELECT plan_name AS name,
-                COUNT(*)::int AS count,
-                COALESCE(SUM(amount), 0)::numeric AS total
-         FROM subscriptions
-         WHERE LOWER(status) = 'active'
-         GROUP BY plan_name
-         ORDER BY total DESC, count DESC`
+        `SELECT p.id,
+                p.name,
+                p.slug,
+                p.mapped_role,
+                p.is_active,
+                p.monthly_price,
+                p.sort_order,
+                (
+                  SELECT COUNT(DISTINCT u.id)::int
+                  FROM users u
+                  LEFT JOIN LATERAL (
+                    SELECT s.plan_id
+                    FROM subscriptions s
+                    WHERE s.user_id = u.id AND LOWER(s.status) = 'active'
+                    ORDER BY s.created_at DESC
+                    LIMIT 1
+                  ) active_sub ON TRUE
+                  WHERE active_sub.plan_id = p.id
+                     OR (
+                       active_sub.plan_id IS NULL
+                       AND p.mapped_role IN ('normal_user', 'premium_user', 'luxury_user')
+                       AND u.role = p.mapped_role
+                     )
+                ) AS count,
+                COALESCE((
+                  SELECT SUM(t.grand_total)::numeric
+                  FROM subscription_transactions t
+                  WHERE t.plan_id = p.id AND LOWER(t.status) = 'paid'
+                ), 0) AS total
+         FROM plans p
+         ORDER BY p.sort_order ASC, p.monthly_price ASC, p.created_at ASC`
       ),
       pool.query(
         `SELECT role AS name, COUNT(*)::int AS count FROM users GROUP BY role ORDER BY count DESC`
@@ -522,7 +551,11 @@ async function buildAdminOverviewPayload(filterArgs = {}) {
   }
 
   return {
-    overview,
+    overview: {
+      ...overview,
+      totalPlansCount: planMixRes.rows.length,
+      activePlansCount: planMixRes.rows.filter((r) => r.is_active).length,
+    },
     subscriptions: subResult.rows.map(toSubscriptionDto),
     subscriptionsPagination: subResult.pagination,
     transactions: txResult.rows.map(toTransactionDto),
@@ -530,7 +563,10 @@ async function buildAdminOverviewPayload(filterArgs = {}) {
     cards: cards.map(toCardDto),
     charts: {
       planDistribution: planMixRes.rows.map((r) => ({
+        id: r.id,
         name: r.name,
+        mappedRole: r.mapped_role,
+        isActive: Boolean(r.is_active),
         count: Number(r.count),
         total: Number(r.total),
       })),

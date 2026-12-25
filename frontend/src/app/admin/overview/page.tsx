@@ -144,8 +144,13 @@ export default function AdminOverviewPage() {
     }));
   }, [data?.charts?.planDistribution]);
 
-  const totalPlanSubs = useMemo(
+  const totalPlanUsers = useMemo(
     () => planDistribution.reduce((s: number, p: any) => s + Number(p.count || 0), 0),
+    [planDistribution]
+  );
+  const totalPlansCount = metrics.totalPlansCount ?? planDistribution.length;
+  const chartPieSlices = useMemo(
+    () => planDistribution.filter((p: any) => Number(p.count || 0) > 0),
     [planDistribution]
   );
 
@@ -474,9 +479,11 @@ export default function AdminOverviewPage() {
               <div className="ledger-card p-4 sm:p-5 xl:col-span-6 space-y-3">
                 <div>
                   <h2 className="font-display font-bold text-sm text-[#0F172A]">
-                    Subscription Plan Distribution
+                    {`Subscription Plan Distribution (${totalPlansCount} Plans)`}
                   </h2>
-                  <p className="text-[11px] text-[#64748B]">Active Subscribers &amp; Revenue Share By Plan Tier</p>
+                  <p className="text-[11px] text-[#64748B]">
+                    Synced With Plan &amp; AI Quotas · Subscribers &amp; Revenue By Plan Tier
+                  </p>
                 </div>
                 {planDistribution.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
@@ -484,7 +491,7 @@ export default function AdminOverviewPage() {
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
-                            data={planDistribution}
+                            data={chartPieSlices.length > 0 ? chartPieSlices : planDistribution}
                             dataKey="count"
                             nameKey="name"
                             innerRadius={52}
@@ -492,23 +499,27 @@ export default function AdminOverviewPage() {
                             paddingAngle={3}
                             isAnimationActive={false}
                           >
-                            {planDistribution.map((_: any, i: number) => (
-                              <Cell key={i} fill={pieColors[i % pieColors.length]} />
-                            ))}
+                            {(chartPieSlices.length > 0 ? chartPieSlices : planDistribution).map((entry: any) => {
+                              const origIdx = planDistribution.findIndex((p: any) => p.name === entry.name);
+                              const colorIdx = origIdx >= 0 ? origIdx : 0;
+                              return <Cell key={entry.name} fill={pieColors[colorIdx % pieColors.length]} />;
+                            })}
                           </Pie>
                           <Tooltip contentStyle={tooltipStyle} />
                         </PieChart>
                       </ResponsiveContainer>
                       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                        <span className="text-[10px] font-semibold uppercase text-[#64748B]">Active</span>
+                        <span className="text-[10px] font-semibold uppercase text-[#64748B]">
+                          {totalPlansCount} Plans
+                        </span>
                         <span className="text-sm font-bold tabular-nums text-[#0F172A]">
-                          {totalPlanSubs} Plans
+                          {totalPlanUsers} Users
                         </span>
                       </div>
                     </div>
                     <div className="sm:col-span-7 space-y-2.5 text-xs">
                       {planDistribution.map((p: any, i: number) => (
-                        <div key={p.name} className="space-y-1">
+                        <div key={p.id || p.name} className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="flex items-center gap-2 font-medium text-[#334155]">
                               <span

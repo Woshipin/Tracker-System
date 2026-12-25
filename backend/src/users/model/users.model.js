@@ -17,6 +17,7 @@ function toAdminUserDto(row) {
     phone: row.phone || '',
     currency: row.currency || 'MYR',
     status: row.status,
+    activePlanId: row.active_plan_id || null,
     activePlanName:
       row.active_plan_name ||
       (row.role === 'luxury_user'

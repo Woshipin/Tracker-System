@@ -359,6 +359,12 @@ html.dark .border-\[\#FCA5A5\] {
 html.dark .border-\[\#A7F3D0\] {
   border-color: rgba(52, 211, 153, 0.45) !important;
 }
+html.dark .border-\[\#111827\] {
+  border-color: #64748B !important;
+}
+html.dark .ring-\[\#111827\] {
+  --tw-ring-color: #64748B !important;
+}
 
 /* 字体高对比度适配（不影响彩色/卡片专用区与主按钮） */
 html.dark .text-\[\#0F172A\]:not(.keep-card-theme *):not(.btn-primary),

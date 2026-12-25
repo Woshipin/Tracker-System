@@ -14,6 +14,7 @@ import {
   Crown,
   ChevronDown,
   ChevronRight,
+  Lock,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -48,7 +49,9 @@ function formatAxisCompact(val: number): string {
 }
 
 export default function DashboardPage() {
-  const { user, refreshUser } = useAuth();
+  const { user, activeSubscription, effectivePlan, aiQuota, canAccessPage, refreshUser } = useAuth();
+  const currentPlanName = activeSubscription?.planName || effectivePlan?.name || aiQuota?.planName || 'Free Plan';
+  const canUseAi = canAccessPage('ai_analysis');
   const { showSuccess, showError } = useAlert();
   const { isDark } = useTheme();
   const pieColors = isDark ? DARK_PIE_COLORS : LIGHT_PIE_COLORS;
@@ -76,6 +79,10 @@ export default function DashboardPage() {
   // 2. 从后端实时读取 PostgreSQL 统计数据
   const loadDashboard = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('dashboard')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -96,7 +103,7 @@ export default function DashboardPage() {
         setRefreshing(false);
       }
     },
-    [year, month, startDate, endDate, page, showError, showSuccess]
+    [year, month, startDate, endDate, page, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -182,20 +189,18 @@ export default function DashboardPage() {
           </div>
         ) : (
           <>
-            {(user?.role === 'normal_user' || user?.role === 'premium_user') && (
+            {(user?.role === 'normal_user' || user?.role === 'premium_user') && !aiQuota?.isUnlimited && (
               <div className="ledger-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-white via-[#F8FAFC] to-[#EEF2F6]">
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#111827] to-[#3F3F46] text-white flex items-center justify-center shrink-0">
                     <Crown className="w-4 h-4" />
                   </div>
                   <div className="font-display font-bold text-xs sm:text-sm text-[#0F172A]">
-                    {user.role === 'premium_user'
-                      ? 'Recommended Upgrade: Luxury Plan For Unlimited AI'
-                      : 'Upgrade Your Free Plan To Premium Or Luxury Plan'}
+                    {`Current Plan: ${currentPlanName} — Upgrade For More AI Credits & Modules`}
                   </div>
                 </div>
                 <Link href="/billing" className="btn-primary text-xs shrink-0 py-2">
-                  <span>{user.role === 'premium_user' ? 'Upgrade To Luxury' : 'Explore Plans'}</span>
+                  <span>Explore Plans</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </Link>
               </div>
@@ -540,8 +545,30 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* 8. 底部持久化 AI 财务聊天助手（所有消息保存至数据库，Function Calling 改表后实时刷新仪表盘） */}
-            <RobotChatbot3D onQuotaUsed={refreshUser} onDataMutated={() => loadDashboard(false)} />
+            {/* 8. 底部持久化 AI 财务聊天助手（受当前套餐 ai_analysis 权益控制，未解锁时优雅展示升级提示卡片且绝不触发 403） */}
+            {canUseAi ? (
+              <RobotChatbot3D onQuotaUsed={refreshUser} onDataMutated={() => loadDashboard(false)} />
+            ) : (
+              <div className="ledger-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-display font-bold text-sm text-[#0F172A]">
+                      AI Financial Analysis Locked
+                    </div>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      Upgrade Your Plan To Unlock AI Financial Analysis &amp; Chatbot.
+                    </p>
+                  </div>
+                </div>
+                <Link href="/billing" className="btn-primary text-xs shrink-0 py-2">
+                  <span>View Subscription Plans</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            )}
           </>
         )}
       </div>

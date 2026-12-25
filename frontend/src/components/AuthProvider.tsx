@@ -62,9 +62,20 @@ export interface ActiveSubscription {
   nextBillingAt: string | null;
 }
 
+export interface EffectivePlan {
+  id: string | null;
+  slug: string;
+  name: string;
+  mappedRole: string;
+  aiMonthlyLimit: number;
+  allowedPages: string[];
+  fromSubscription: boolean;
+}
+
 interface AuthContextValue {
   user: UserProfile | null;
   allowedPages: PagePermission[];
+  effectivePlan: EffectivePlan | null;
   aiQuota: AiQuotaStatus | null;
   activeSubscription: ActiveSubscription | null;
   unreadNotifications: number;
@@ -85,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [allowedPages, setAllowedPages] = useState<PagePermission[]>([]);
+  const [effectivePlan, setEffectivePlan] = useState<EffectivePlan | null>(null);
   const [aiQuota, setAiQuota] = useState<AiQuotaStatus | null>(null);
   const [activeSubscription, setActiveSubscription] = useState<ActiveSubscription | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
@@ -99,6 +111,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearLastActivity();
     setUser(null);
     setAllowedPages([]);
+    setEffectivePlan(null);
     setAiQuota(null);
     setActiveSubscription(null);
     setUnreadNotifications(0);
@@ -114,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       touchLastActivity();
     }
     if (Array.isArray(payload?.allowedPages)) setAllowedPages(payload.allowedPages);
+    if (payload?.effectivePlan !== undefined) setEffectivePlan(payload.effectivePlan ?? null);
     if (payload?.aiQuota) setAiQuota(payload.aiQuota);
     setActiveSubscription(payload?.activeSubscription ?? null);
   }, []);
@@ -273,6 +287,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         allowedPages,
+        effectivePlan,
         aiQuota,
         activeSubscription,
         unreadNotifications,

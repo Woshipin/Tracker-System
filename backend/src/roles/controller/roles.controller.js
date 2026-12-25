@@ -4,6 +4,7 @@
 
 const rolesDb = require('../db/roles.db');
 const { formatRoleMatrix } = require('../model/roles.model');
+const { resolveUserPagePermissions } = require('../../services/entitlements.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 
 // 1. 获取完整角色权限矩阵
@@ -16,18 +17,14 @@ async function getMatrix(req, res) {
   }
 }
 
-// 2. 获取当前登录角色权限列表
+// 2. 获取当前登录用户（结合系统角色与生效套餐）的实时页面权限列表
 async function getMyPermissions(req, res) {
   try {
-    const rows = await rolesDb.getPermissionsByRole(req.user.role);
+    const { pages, effectivePlan } = await resolveUserPagePermissions(req.user.id, req.user.role);
     return res.json({
       role: req.user.role,
-      pages: rows.map((r) => ({
-        pageKey: r.page_key,
-        pageLabel: r.page_label,
-        isAdminPage: r.is_admin_page,
-        canAccess: r.can_access,
-      })),
+      effectivePlan,
+      pages,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });

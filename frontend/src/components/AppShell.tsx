@@ -111,6 +111,7 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
   const {
     user,
     loading,
+    effectivePlan,
     aiQuota,
     activeSubscription,
     unreadNotifications,
@@ -184,6 +185,7 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
 
   const currentPlanLabel =
     activeSubscription?.planName ||
+    effectivePlan?.name ||
     aiQuota?.planName ||
     (user.role === 'luxury_user'
       ? 'Luxury Plan'
@@ -313,7 +315,7 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                       onClick={() =>
                         showError(
                           'Page Access Restricted',
-                          `${item.label} Is Disabled For ${user.roleLabel}. Upgrade Your Plan Or Contact Admin.`
+                          `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role. Upgrade Your Plan Or Contact Admin.`
                         )
                       }
                       title={`${item.label} (Locked)`}
@@ -487,12 +489,14 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
               {aiQuota && (
                 <Link
                   href="/billing"
-                  className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-semibold tabular-nums bg-gradient-to-b from-white to-[#F3F4F6] text-[#111827] border border-[#D5DAE2] hover:border-[#94A3B8] transition whitespace-nowrap"
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-semibold tabular-nums bg-gradient-to-b from-white to-[#F3F4F6] text-[#111827] border border-[#D5DAE2] hover:border-[#94A3B8] transition whitespace-nowrap"
                 >
                   <Sparkles className="w-3 h-3 text-[#334155]" />
-                  {aiQuota.isUnlimited
-                    ? 'AI Credits: Unlimited'
-                    : `AI Left: ${aiQuota.remaining}/${aiQuota.limit}`}
+                  <span>
+                    {aiQuota.isUnlimited
+                      ? 'AI Credits: Unlimited'
+                      : `AI Left: ${aiQuota.remaining}/${aiQuota.limit}`}
+                  </span>
                 </Link>
               )}
 
@@ -717,7 +721,7 @@ export function AppShell({
         </div>
         <h2 className="font-display font-bold text-xl text-[#0F172A]">Page Access Restricted</h2>
         <p className="text-sm text-[#64748B] leading-relaxed">
-          Your Current Role ({user?.roleLabel}) Does Not Have Permission To Access This Page. Upgrade Your Plan Or Contact An Administrator.
+          Your Current Plan Or Role ({user?.roleLabel}) Does Not Include Access To This Page. Upgrade Your Plan Or Contact An Administrator.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <Link href="/billing" className="btn-primary">

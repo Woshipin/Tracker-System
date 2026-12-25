@@ -29,7 +29,7 @@ const CURRENCIES = ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD
 const PAYMENT_METHODS = ['duitnow', 'card', 'bank_transfer', 'e_wallet', 'cash', 'other'];
 
 export default function RecurringBillsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   const [rules, setRules] = useState<any[]>([]);
@@ -69,6 +69,10 @@ export default function RecurringBillsPage() {
 
   const loadRules = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('recurring')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -86,7 +90,7 @@ export default function RecurringBillsPage() {
         setRefreshing(false);
       }
     },
-    [entryFilter, statusFilter, showError, showSuccess]
+    [entryFilter, statusFilter, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

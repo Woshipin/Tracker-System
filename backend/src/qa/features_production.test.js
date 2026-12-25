@@ -362,3 +362,126 @@ test('9. Boss SaaS Overview 6-Month Executive Metrics & SaaS Executive AI Adviso
   assert.equal(bossChat.status, 200);
   assert.ok(bossChat.data.reply.includes('RM'));
 });
+
+test('10. Option B Unlimited Custom Plans: Decoupled Roles, Per-Plan Workspace Access, Live Toggle, AI RBAC & SaaS Overview Sync', async () => {
+  // 登录 pin5 (normal_user)
+  const pin5Login = await reqJson('POST', '/auth/login', {
+    body: { email: 'pin5@gmail.com', password: 'Pin@776253' },
+  });
+  assert.equal(pin5Login.status, 200);
+  const pin5Token = pin5Login.data.accessToken;
+  const pin5Id = pin5Login.data.user.id;
+
+  // 10a. Super Admin 创建第 4 个完全解耦的自定义套餐（无需创建任何新 Role，仅解锁 8 个基础 Workspace 页面）
+  const restrictedPages = [
+    'dashboard',
+    'expenses',
+    'income',
+    'notifications',
+    'billing',
+    'payment_cards',
+    'transactions',
+    'profile',
+  ];
+  const createPlanRes = await reqJson('POST', '/plans', {
+    token: pin1Token,
+    body: {
+      name: 'Student Lite Custom Plan',
+      mappedRole: 'custom',
+      monthlyPrice: 12,
+      annualPrice: 120,
+      aiMonthlyLimit: 25,
+      tagline: 'Budget-friendly student starter tier with decoupled role.',
+      features: ['Core Expense & Income Tracking', '25 AI Scans Per Month'],
+      allowedPages: restrictedPages,
+      isActive: true,
+    },
+  });
+  assert.equal(createPlanRes.status, 201);
+  const customPlan = createPlanRes.data.plan;
+  assert.equal(customPlan.isCustomPlan, true);
+  assert.equal(customPlan.mappedRole, 'custom');
+  assert.equal(customPlan.allowedPagesCount, 8);
+  assert.equal(customPlan.totalWorkspacePages, 15);
+
+  try {
+    // 10b. 验证 SaaS Overview 立即识别第 4 个套餐且初始人数为 0（无重复计算）
+    const ovBefore = await reqJson('GET', '/subscriptions/admin/overview', { token: pin1Token });
+    assert.equal(ovBefore.status, 200);
+    assert.ok(ovBefore.data.overview.totalPlansCount >= 4);
+    const customSliceBefore = ovBefore.data.charts.planDistribution.find((p) => p.id === customPlan.id);
+    assert.ok(customSliceBefore, 'SaaS Overview must immediately display newly created custom plan');
+    assert.equal(customSliceBefore.count, 0, 'Custom decoupled plan must not double-count unsubscribed users');
+
+    // 10c. 管理员在 User Management 直接给 pin5 指派该自定义套餐（pin5 的 role 仍保持 normal_user）
+    const assignRes = await reqJson('PATCH', `/users/${pin5Id}`, {
+      token: pin1Token,
+      body: { assignedPlanId: customPlan.id },
+    });
+    assert.equal(assignRes.status, 200);
+    assert.equal(assignRes.data.user.role, 'normal_user', 'Role must stay decoupled (normal_user)');
+    assert.equal(assignRes.data.user.activePlanId, customPlan.id);
+    assert.equal(assignRes.data.user.activePlanName, 'Student Lite Custom Plan');
+
+    // 10d. 验证 pin5 的 /auth/me 与 AI 额度、页面访问权限全部实时按自定义套餐生效
+    const meRes = await reqJson('GET', '/auth/me', { token: pin5Token });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.effectivePlan.name, 'Student Lite Custom Plan');
+    assert.equal(meRes.data.aiQuota.limit, 25);
+    assert.equal(meRes.data.allowedPages.find((p) => p.pageKey === 'expenses')?.canAccess, true);
+    assert.equal(meRes.data.allowedPages.find((p) => p.pageKey === 'groups')?.canAccess, false);
+    assert.equal(meRes.data.allowedPages.find((p) => p.pageKey === 'reports')?.canAccess, false);
+
+    // 10e. 验证后端 API 真实强拦截（允许 expenses，拦截未购买的 groups / reports / ai_analysis）
+    const allowExp = await reqJson('GET', '/expenses?limit=5', { token: pin5Token });
+    assert.equal(allowExp.status, 200);
+
+    const denyGroups = await reqJson('GET', '/groups', { token: pin5Token });
+    assert.equal(denyGroups.status, 403);
+    assert.equal(denyGroups.data.code, 'PLAN_ACCESS_RESTRICTED');
+
+    const denyReports = await reqJson('GET', '/reports/tax-summary', { token: pin5Token });
+    assert.equal(denyReports.status, 403);
+    assert.equal(denyReports.data.code, 'PLAN_ACCESS_RESTRICTED');
+
+    const denyAi = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin5Token,
+      body: { message: 'Analyze my dashboard' },
+    });
+    assert.equal(denyAi.status, 403);
+    assert.equal(denyAi.data.code, 'PLAN_ACCESS_RESTRICTED');
+
+    // 10f. 验证 SaaS Overview 自动将 pin5 归入 Student Lite Custom Plan（count = 1）且 Free Plan 相应减少
+    const ovAfter = await reqJson('GET', '/subscriptions/admin/overview', { token: pin1Token });
+    assert.equal(ovAfter.status, 200);
+    const customSliceAfter = ovAfter.data.charts.planDistribution.find((p) => p.id === customPlan.id);
+    assert.equal(customSliceAfter.count, 1);
+
+    // 10g. 管理员通过 PATCH /api/plans/:id/pages 实时为该套餐勾选解锁 Group Trips -> pin5 立即免重启解锁！
+    const unlockGroups = await reqJson('PATCH', `/plans/${customPlan.id}/pages`, {
+      token: pin1Token,
+      body: { pageKey: 'groups', canAccess: true },
+    });
+    assert.equal(unlockGroups.status, 200);
+    assert.equal(unlockGroups.data.plan.allowedPagesCount, 9);
+
+    const allowGroupsNow = await reqJson('GET', '/groups', { token: pin5Token });
+    assert.equal(allowGroupsNow.status, 200, 'Unlocking groups on the custom plan must grant access immediately');
+
+    // 10h. 同样验证方案 B 下 AI Function Calling 遵守套餐级权限：开启 ai_analysis 但保持 friends 关闭
+    await reqJson('PATCH', `/plans/${customPlan.id}/pages`, {
+      token: pin1Token,
+      body: { pageKey: 'ai_analysis', canAccess: true },
+    });
+    const aiFriendBlocked = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin5Token,
+      body: { message: '帮我新增一个好友记录叫 Kevin Tan' },
+    });
+    assert.equal(aiFriendBlocked.status, 200);
+    assert.equal(aiFriendBlocked.data.blocked, true, 'AI Function Calling must block friends tool when excluded from custom plan');
+  } finally {
+    // 清理临时测试套餐与指派记录，保持数据库内默认 3 套餐与 pin1~pin5 状态整洁
+    await pool.query("DELETE FROM subscriptions WHERE user_id = $1 AND plan_id = $2", [pin5Id, customPlan.id]);
+    await reqJson('DELETE', `/plans/${customPlan.id}`, { token: pin1Token });
+  }
+});

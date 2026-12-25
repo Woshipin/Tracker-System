@@ -16,6 +16,7 @@ import {
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, getStoredToken } from '@/lib/api';
 import { formatCurrency } from '@/lib/format';
+import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 
@@ -23,6 +24,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 const YEARS = ['2027', '2026', '2025', '2024'];
 
 export default function TaxReportsPage() {
+  const { canAccessPage } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. LHDN 扣税汇总与报表状态
@@ -43,6 +45,10 @@ export default function TaxReportsPage() {
 
   const loadData = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('reports')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const [taxRes, ratesRes] = await Promise.all([
@@ -59,7 +65,7 @@ export default function TaxReportsPage() {
         setRefreshing(false);
       }
     },
-    [year, showError, showSuccess]
+    [year, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

@@ -1,30 +1,36 @@
 /**
- * 文件说明：套餐与 AI 额度模块控制器（完整增删改查并自动写入审计日志）
+ * 文件说明：套餐与 AI 额度模块控制器（方案 B：支持无限自定义套餐 CRUD + 套餐级 Workspace 页面权限勾选并写入审计日志）
  */
 
 const plansDb = require('../db/plans.db');
 const { toPlanDto } = require('../model/plans.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { WORKSPACE_PAGES, sanitizeAllowedPages } = require('../../services/entitlements.service');
 
-// 1. 获取套餐列表
+const VALID_MAPPED_ROLES = new Set(['custom', 'normal_user', 'premium_user', 'luxury_user']);
+
+// 1. 获取套餐列表（同时附带系统全部 Workspace 页面目录，方便前端勾选权限）
 async function getPlans(req, res) {
   try {
     const rows = await plansDb.listPlans({
       search: String(req.query.search || '').trim(),
       status: String(req.query.status || '').trim(),
     });
-    return res.json({ plans: rows.map(toPlanDto) });
+    return res.json({
+      plans: rows.map(toPlanDto),
+      workspacePages: WORKSPACE_PAGES,
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
 }
 
-// 2. 新增套餐
+// 2. 新增无限自定义套餐（默认角色解耦 mappedRole = 'custom'，无需创建新 Role）
 async function createNewPlan(req, res) {
   try {
     const {
       name,
-      mappedRole = 'premium_user',
+      mappedRole = 'custom',
       tagline = '',
       monthlyPrice = 0,
       annualPrice = 0,
@@ -32,6 +38,7 @@ async function createNewPlan(req, res) {
       recommended = false,
       isActive = true,
       features = [],
+      allowedPages,
     } = req.body || {};
 
     if (!name || !String(name).trim()) {
@@ -47,15 +54,25 @@ async function createNewPlan(req, res) {
       return res.status(400).json({ error: 'AI Monthly Limit Must Be A Valid Integer (-1 For Unlimited).' });
     }
 
+    const safeMappedRole = VALID_MAPPED_ROLES.has(String(mappedRole).trim())
+      ? String(mappedRole).trim()
+      : 'custom';
+
+    const cleanAllowedPages =
+      allowedPages !== undefined
+        ? sanitizeAllowedPages(allowedPages, { fallbackToAll: false })
+        : sanitizeAllowedPages(null, { fallbackToAll: true });
+
     const created = await plansDb.createPlan({
       name: String(name).trim(),
-      mappedRole,
+      mappedRole: safeMappedRole,
       tagline: String(tagline).trim(),
       monthlyPrice: Number(monthlyPrice),
       annualPrice: Number(annualPrice),
       aiMonthlyLimit: parseInt(String(aiMonthlyLimit), 10),
       recommended: Boolean(recommended),
       isActive: Boolean(isActive),
+      allowedPages: cleanAllowedPages,
       features: Array.isArray(features)
         ? features.map((f) => String(f).trim()).filter(Boolean)
         : String(features || '')
@@ -71,7 +88,7 @@ async function createNewPlan(req, res) {
       module: 'Plans',
       action: 'Created',
       target: `Plan ${created.name}`,
-      details: `Created plan ${created.name} (monthly RM ${created.monthly_price}, AI quota ${created.ai_monthly_limit}).`,
+      details: `Created plan ${created.name} (monthly RM ${created.monthly_price}, AI quota ${created.ai_monthly_limit}, accessMode=${created.mapped_role}, pages=${cleanAllowedPages.length}).`,
     });
 
     return res.status(201).json({
@@ -83,12 +100,22 @@ async function createNewPlan(req, res) {
   }
 }
 
-// 3. 更新套餐配置
+// 3. 更新套餐配置与包含的 Workspace 页面
 async function updatePlanSettings(req, res) {
   try {
     const { id } = req.params;
-    const { name, mappedRole, tagline, monthlyPrice, annualPrice, aiMonthlyLimit, recommended, isActive, features } =
-      req.body || {};
+    const {
+      name,
+      mappedRole,
+      tagline,
+      monthlyPrice,
+      annualPrice,
+      aiMonthlyLimit,
+      recommended,
+      isActive,
+      features,
+      allowedPages,
+    } = req.body || {};
 
     if (monthlyPrice !== undefined && (Number.isNaN(Number(monthlyPrice)) || Number(monthlyPrice) < 0)) {
       return res.status(400).json({ error: 'Monthly Price Must Be A Non-Negative Number.' });
@@ -100,9 +127,16 @@ async function updatePlanSettings(req, res) {
       return res.status(400).json({ error: 'AI Monthly Limit Must Be A Valid Integer (-1 For Unlimited).' });
     }
 
+    const safeMappedRole =
+      mappedRole !== undefined
+        ? VALID_MAPPED_ROLES.has(String(mappedRole).trim())
+          ? String(mappedRole).trim()
+          : 'custom'
+        : undefined;
+
     const updated = await plansDb.updatePlan(id, {
       name: name !== undefined ? String(name).trim() : undefined,
-      mappedRole: mappedRole !== undefined ? String(mappedRole).trim() : undefined,
+      mappedRole: safeMappedRole,
       tagline: tagline !== undefined ? String(tagline).trim() : undefined,
       monthlyPrice: monthlyPrice !== undefined ? Number(monthlyPrice) : undefined,
       annualPrice: annualPrice !== undefined ? Number(annualPrice) : undefined,
@@ -110,11 +144,14 @@ async function updatePlanSettings(req, res) {
       recommended: recommended !== undefined ? Boolean(recommended) : undefined,
       isActive: isActive !== undefined ? Boolean(isActive) : undefined,
       features: Array.isArray(features) ? features.map((f) => String(f).trim()).filter(Boolean) : undefined,
+      allowedPages: allowedPages !== undefined ? sanitizeAllowedPages(allowedPages, { fallbackToAll: false }) : undefined,
     });
 
     if (!updated) {
       return res.status(404).json({ error: 'Plan Not Found.' });
     }
+
+    const dto = toPlanDto(updated);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -123,12 +160,56 @@ async function updatePlanSettings(req, res) {
       module: 'Plans',
       action: 'Updated',
       target: `Plan ${updated.name}`,
-      details: `Updated plan ${updated.name} (monthly RM ${updated.monthly_price}, AI quota ${updated.ai_monthly_limit}).`,
+      details: `Updated plan ${updated.name} (monthly RM ${updated.monthly_price}, AI quota ${updated.ai_monthly_limit}, pages=${dto.allowedPagesCount}).`,
     });
 
     return res.json({
       message: `${updated.name} Settings Updated Successfully.`,
-      plan: toPlanDto(updated),
+      plan: dto,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// 3b. 单独切换某个套餐对单个 Workspace 页面的访问开关（供 Role & Access Settings -> Plan Workspace Access 实时勾选）
+async function togglePlanPageAccess(req, res) {
+  try {
+    const { id } = req.params;
+    const { pageKey, canAccess } = req.body || {};
+
+    if (!pageKey || typeof canAccess !== 'boolean') {
+      return res.status(400).json({ error: 'Page Key And Access Flag Are Required.' });
+    }
+
+    const existing = await plansDb.findPlanById(id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Plan Not Found.' });
+    }
+
+    const currentPages = new Set(toPlanDto(existing).allowedPages);
+    if (canAccess) {
+      currentPages.add(String(pageKey).trim());
+    } else {
+      currentPages.delete(String(pageKey).trim());
+    }
+
+    const updated = await plansDb.updatePlanAllowedPages(id, Array.from(currentPages));
+    const dto = toPlanDto(updated);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Plans',
+      action: 'Permission',
+      target: `${dto.name} -> ${pageKey}`,
+      details: `Set Workspace access for plan ${dto.name} on ${pageKey} to ${canAccess ? 'Allowed' : 'Blocked'}.`,
+    });
+
+    return res.json({
+      message: `Updated ${dto.name} Access For ${pageKey}.`,
+      plan: dto,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -160,4 +241,10 @@ async function deletePlanById(req, res) {
   }
 }
 
-module.exports = { getPlans, createNewPlan, updatePlanSettings, deletePlanById };
+module.exports = {
+  getPlans,
+  createNewPlan,
+  updatePlanSettings,
+  togglePlanPageAccess,
+  deletePlanById,
+};

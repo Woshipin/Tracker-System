@@ -5,6 +5,8 @@
 const bcrypt = require('bcryptjs');
 const usersDb = require('../db/users.db');
 const authDb = require('../../auth/db/auth.db');
+const { findPlanById } = require('../../plans/db/plans.db');
+const { isValidUuid } = require('../../middleware/security');
 const { normalizeUsername } = require('../../auth/model/auth.model');
 const { VALID_ROLES, toAdminUserDto } = require('../model/users.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
@@ -58,6 +60,7 @@ async function createUser(req, res) {
       status = 'Active',
       phone = '',
       currency = 'MYR',
+      assignedPlanId = null,
     } = req.body || {};
 
     if (!fullName || !String(fullName).trim()) {
@@ -102,6 +105,16 @@ async function createUser(req, res) {
       status,
     });
 
+    // 方案 B：若管理员新建用户时指定了任意套餐，则同步写入 active subscription
+    if (assignedPlanId && isValidUuid(assignedPlanId)) {
+      const plan = await findPlanById(assignedPlanId);
+      if (plan) {
+        await usersDb.assignPlanToUserAdmin(created.id, plan);
+      }
+    }
+
+    const hydrated = (await usersDb.findUserAdminById(created.id)) || created;
+
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -109,12 +122,12 @@ async function createUser(req, res) {
       module: 'Users',
       action: 'Created',
       target: `User ${created.email}`,
-      details: `Created user ${created.full_name} with role ${created.role} and status ${created.status}.`,
+      details: `Created user ${created.full_name} with role ${created.role}, plan ${hydrated.active_plan_name || 'default'}, and status ${created.status}.`,
     });
 
     return res.status(201).json({
       message: 'User Account Created Successfully.',
-      user: toAdminUserDto(created),
+      user: toAdminUserDto(hydrated),
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -125,7 +138,7 @@ async function createUser(req, res) {
 async function updateUser(req, res) {
   try {
     const { id } = req.params;
-    const { fullName, email, role, status, phone, currency } = req.body || {};
+    const { fullName, email, role, status, phone, currency, assignedPlanId } = req.body || {};
 
     const target = await usersDb.findUserById(id);
     if (!target) {
@@ -162,6 +175,23 @@ async function updateUser(req, res) {
       currency: currency ? String(currency).toUpperCase() : undefined,
     });
 
+    // 方案 B：若管理员在编辑用户时更换了套餐，支持直接切换至任意自定义套餐
+    if (assignedPlanId !== undefined && assignedPlanId !== null && String(assignedPlanId).trim() !== '') {
+      if (!isValidUuid(assignedPlanId)) {
+        return res.status(400).json({ error: 'Invalid Assigned Plan ID.' });
+      }
+      const plan = await findPlanById(assignedPlanId);
+      if (!plan) {
+        return res.status(404).json({ error: 'Assigned Plan Not Found.' });
+      }
+      const currentAdminRow = await usersDb.findUserAdminById(id);
+      if (!currentAdminRow || currentAdminRow.active_plan_id !== plan.id) {
+        await usersDb.assignPlanToUserAdmin(id, plan);
+      }
+    }
+
+    const hydrated = (await usersDb.findUserAdminById(id)) || updated;
+
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -169,12 +199,12 @@ async function updateUser(req, res) {
       module: 'Users',
       action: 'Updated',
       target: `User ${updated.email}`,
-      details: `Updated user ${updated.full_name} (role=${updated.role}, status=${updated.status}).`,
+      details: `Updated user ${updated.full_name} (role=${updated.role}, plan=${hydrated.active_plan_name || 'default'}, status=${updated.status}).`,
     });
 
     return res.json({
       message: 'User Account Updated Successfully.',
-      user: toAdminUserDto(updated),
+      user: toAdminUserDto(hydrated),
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });

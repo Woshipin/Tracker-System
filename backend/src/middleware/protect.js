@@ -5,6 +5,7 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 const { isValidUuid } = require('./security');
+const { checkUserPageAccess } = require('../services/entitlements.service');
 
 // 1. JWT 密钥与 1 小时空闲超时配置（3,600,000 毫秒）
 const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'tracker_system_access_secret_key_local_dev';
@@ -105,7 +106,7 @@ function requireRole(...allowedRoles) {
   };
 }
 
-// 4. 页面级动态 RBAC 权限保护中间件
+// 4. 页面级动态 RBAC + 方案 B 套餐页面权益保护中间件
 function requirePageAccess(pageKey) {
   return async (req, res, next) => {
     if (!req.user) {
@@ -115,13 +116,15 @@ function requirePageAccess(pageKey) {
       return next();
     }
     try {
-      const { rows } = await pool.query(
-        'SELECT can_access FROM role_page_permissions WHERE role_key = $1 AND page_key = $2 LIMIT 1',
-        [req.user.role, pageKey]
-      );
-      if (rows[0] && rows[0].can_access === false) {
+      const check = await checkUserPageAccess(req.user.id, req.user.role, pageKey);
+      if (!check.allowed) {
+        const message =
+          check.restrictedBy === 'plan'
+            ? `This Feature (${check.pageLabel || pageKey}) Is Not Included In Your Current Plan (${check.planName}). Upgrade Your Plan To Unlock It.`
+            : `Page Access Restricted For Your Role (${req.user.role}). Upgrade Your Plan Or Contact Admin.`;
         return res.status(403).json({
-          error: `Page Access Restricted For Your Role (${req.user.role}). Upgrade Your Plan Or Contact Admin.`,
+          error: message,
+          code: check.restrictedBy === 'plan' ? 'PLAN_ACCESS_RESTRICTED' : 'ROLE_ACCESS_RESTRICTED',
         });
       }
       return next();

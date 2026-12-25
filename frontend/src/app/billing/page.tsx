@@ -20,6 +20,7 @@ interface PlanItem {
   slug: string;
   name: string;
   mappedRole: string;
+  isCustomPlan?: boolean;
   tagline: string;
   monthlyPrice: number;
   annualPrice: number;
@@ -27,6 +28,9 @@ interface PlanItem {
   isUnlimitedAi: boolean;
   recommended: boolean;
   features: string[];
+  allowedPages?: string[];
+  allowedPagesCount?: number;
+  totalWorkspacePages?: number;
 }
 
 interface SavedCard {
@@ -284,10 +288,11 @@ export default function BillingPlansPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
             {plans.map((plan) => {
               const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
-              const isCurrent =
-                (currentRole === 'normal_user' && plan.slug === 'free') ||
-                (currentRole === 'premium_user' && plan.slug === 'premium') ||
-                (currentRole === 'luxury_user' && plan.slug === 'luxury');
+              const isCurrent = subscription?.planId
+                ? subscription.planId === plan.id
+                : (currentRole === 'normal_user' && plan.slug === 'free') ||
+                  (currentRole === 'premium_user' && plan.slug === 'premium') ||
+                  (currentRole === 'luxury_user' && plan.slug === 'luxury');
               const isRec =
                 (currentRole === 'premium_user' && plan.slug === 'luxury') ||
                 (currentRole === 'normal_user' && plan.slug === 'premium') ||
@@ -320,14 +325,24 @@ export default function BillingPlansPage() {
                       </span>
                       <span className="text-xs text-[#64748B]">
                         {' '}
-                        / {billingCycle === 'annual' ? 'Year' : 'Month'}
+                        {billingCycle === 'annual' ? '/ Year' : '/ Month'}
                       </span>
                     </div>
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#111827] text-xs font-semibold">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
-                        {plan.isUnlimitedAi ? 'Unlimited AI Credits' : `${plan.aiMonthlyLimit} AI Scans / Mo`}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#111827] text-xs font-semibold">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          {plan.isUnlimitedAi ? 'Unlimited AI Credits' : `${plan.aiMonthlyLimit} AI Scans / Mo`}
+                        </span>
+                      </div>
+                      {plan.allowedPagesCount !== undefined && plan.totalWorkspacePages !== undefined && (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#334155] text-xs font-semibold">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>
+                            {`${plan.allowedPagesCount} / ${plan.totalWorkspacePages} Workspace Pages`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <ul className="space-y-1.5 pt-2 text-xs text-[#475569]">
                       {plan.features.map((f, idx) => (

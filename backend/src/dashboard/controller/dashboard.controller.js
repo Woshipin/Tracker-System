@@ -21,7 +21,7 @@ const {
   analyzeDashboardViaPython,
 } = require('../../services/aiFineTuning.service');
 const {
-  getRoleAllowedPagesMap,
+  getUserAllowedPagesMap,
   executeAiToolCall,
 } = require('../../services/aiTools.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
@@ -329,7 +329,7 @@ async function chatAi(req, res) {
 
     const [historyRows, allowedPages] = await Promise.all([
       chatDb.listSessionMessages(sessionId, req.user.id, 12),
-      getRoleAllowedPagesMap(req.user.role),
+      getUserAllowedPagesMap(req.user.id, req.user.role),
     ]);
     const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'dashboard_chat');
 
@@ -482,7 +482,7 @@ async function chatAiStream(req, res) {
 
     const [historyRows, allowedPages] = await Promise.all([
       chatDb.listSessionMessages(sessionId, req.user.id, 12),
-      getRoleAllowedPagesMap(req.user.role),
+      getUserAllowedPagesMap(req.user.id, req.user.role),
     ]);
 
     const userMessage = await chatDb.appendMessage({

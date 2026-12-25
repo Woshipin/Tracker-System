@@ -55,13 +55,14 @@ async function listUsersAdmin({ search = '', role = '', status = '', page = 1, l
 
   const { rows } = await pool.query(
     `SELECT u.id, u.full_name, u.username, u.email, u.role, u.phone, u.currency, u.status, u.created_at,
+            s.plan_id AS active_plan_id,
             s.plan_name AS active_plan_name,
             s.auto_renew AS active_auto_renew,
             s.expires_at AS active_expires_at,
             COALESCE(ai.cnt, 0)::int AS ai_used_this_month
      FROM users u
      LEFT JOIN LATERAL (
-       SELECT plan_name, auto_renew, expires_at
+       SELECT plan_id, plan_name, auto_renew, expires_at
        FROM subscriptions
        WHERE user_id = u.id AND LOWER(status) = 'active'
        ORDER BY created_at DESC LIMIT 1
@@ -133,6 +134,65 @@ async function updateUserAdmin(id, { fullName, email, role, status, phone, curre
   return rows[0] || null;
 }
 
+// 5b. 管理员直接为用户指派任意自定义套餐（方案 B：无需新增 Role，直接写入 active subscription）
+async function assignPlanToUserAdmin(userId, plan) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      "UPDATE subscriptions SET status = 'Superseded', auto_renew = FALSE, updated_at = NOW() WHERE user_id = $1 AND LOWER(status) = 'active'",
+      [userId]
+    );
+    const expiresAt = new Date(Date.now() + 365 * 86400000);
+    const { rows } = await client.query(
+      `INSERT INTO subscriptions (
+         user_id, plan_id, payment_card_id, plan_name, mapped_role, billing_cycle,
+         amount, status, auto_renew, terms_accepted_at, started_at, expires_at, next_billing_at
+       )
+       VALUES ($1, $2, NULL, $3, $4, 'admin_assigned', 0, 'Active', FALSE, NOW(), NOW(), $5, NULL)
+       RETURNING *`,
+      [userId, plan.id, plan.name, plan.mapped_role || 'custom', expiresAt]
+    );
+    await client.query('COMMIT');
+    return rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// 5c. 按 UUID 查询单个用户含当前生效套餐信息
+async function findUserAdminById(id) {
+  const billingMonth = getCurrentBillingMonth();
+  const { rows } = await pool.query(
+    `SELECT u.id, u.full_name, u.username, u.email, u.role, u.phone, u.currency, u.status, u.created_at,
+            s.plan_id AS active_plan_id,
+            s.plan_name AS active_plan_name,
+            s.auto_renew AS active_auto_renew,
+            s.expires_at AS active_expires_at,
+            COALESCE(ai.cnt, 0)::int AS ai_used_this_month
+     FROM users u
+     LEFT JOIN LATERAL (
+       SELECT plan_id, plan_name, auto_renew, expires_at
+       FROM subscriptions
+       WHERE user_id = u.id AND LOWER(status) = 'active'
+       ORDER BY created_at DESC LIMIT 1
+     ) s ON true
+     LEFT JOIN (
+       SELECT user_id, COUNT(*)::int AS cnt
+       FROM ai_usage_logs
+       WHERE billing_month = $2
+       GROUP BY user_id
+     ) ai ON ai.user_id = u.id
+     WHERE u.id = $1
+     LIMIT 1`,
+    [id, billingMonth]
+  );
+  return rows[0] || null;
+}
+
 // 6. 按 UUID 删除用户
 async function deleteUserById(id) {
   const { rowCount } = await pool.query('DELETE FROM users WHERE id = $1', [id]);
@@ -143,7 +203,9 @@ module.exports = {
   searchFriends,
   listUsersAdmin,
   findUserById,
+  findUserAdminById,
   createUserAdmin,
   updateUserAdmin,
+  assignPlanToUserAdmin,
   deleteUserById,
 };

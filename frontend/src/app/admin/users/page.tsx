@@ -24,6 +24,7 @@ export default function AdminUsersPage() {
 
   // 1. 分页与筛选状态
   const [usersList, setUsersList] = useState<any[]>([]);
+  const [plansList, setPlansList] = useState<any[]>([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 });
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -44,6 +45,7 @@ export default function AdminUsersPage() {
     email: '',
     password: '',
     role: 'normal_user',
+    assignedPlanId: '',
     status: 'Active',
     phone: '',
   });
@@ -72,8 +74,12 @@ export default function AdminUsersPage() {
         if (roleFilter !== 'All') qs.set('role', roleFilter);
         if (statusFilter !== 'All') qs.set('status', statusFilter);
 
-        const res = await apiRequest(`/users?${qs.toString()}`);
+        const [res, plansRes] = await Promise.all([
+          apiRequest(`/users?${qs.toString()}`),
+          apiRequest('/plans').catch(() => ({ plans: [] })),
+        ]);
         setUsersList(res.users || []);
+        if (Array.isArray(plansRes.plans)) setPlansList(plansRes.plans);
         if (res.pagination) setPagination(res.pagination);
         if (showToast) showSuccess('Users Refreshed', 'User Directory Synced With Database.');
       } catch (err: any) {
@@ -100,6 +106,7 @@ export default function AdminUsersPage() {
       email: '',
       password: '',
       role: 'normal_user',
+      assignedPlanId: '',
       status: 'Active',
       phone: '',
     });
@@ -115,6 +122,7 @@ export default function AdminUsersPage() {
       email: u.email,
       password: '',
       role: u.role,
+      assignedPlanId: u.activePlanId || '',
       status: u.status,
       phone: u.phone || '',
     });
@@ -154,6 +162,7 @@ export default function AdminUsersPage() {
               role: form.role,
               status: form.status,
               phone: form.phone.trim(),
+              ...(form.assignedPlanId ? { assignedPlanId: form.assignedPlanId } : {}),
             },
           }),
           300
@@ -171,6 +180,7 @@ export default function AdminUsersPage() {
               role: form.role,
               status: form.status,
               phone: form.phone.trim(),
+              ...(form.assignedPlanId ? { assignedPlanId: form.assignedPlanId } : {}),
             },
           }),
           300
@@ -291,10 +301,10 @@ export default function AdminUsersPage() {
                           <td className="px-4 py-3 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
                             {(pagination.page - 1) * pagination.limit + idx + 1}
                           </td>
-                          <td className="px-4 py-3 font-semibold text-[#0F172A] break-words">
+                          <td className="px-4 py-3 font-semibold text-[#0F172A] whitespace-nowrap">
                             {u.fullName}
                           </td>
-                          <td className="px-4 py-3 text-[#475569] break-all">{u.email}</td>
+                          <td className="px-4 py-3 text-[#475569] whitespace-nowrap">{u.email}</td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span className="px-2.5 py-0.5 rounded-full font-semibold bg-[#F1F5F9] text-[#334155]">
                               {u.roleLabel}
@@ -508,6 +518,22 @@ export default function AdminUsersPage() {
               >
                 <option value="Active">Active</option>
                 <option value="Suspended">Suspended</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-[#334155] mb-1">Assigned Plan (Optional)</label>
+              <select
+                value={form.assignedPlanId}
+                onChange={(e) => setForm({ ...form, assignedPlanId: e.target.value })}
+                className="ledger-input"
+              >
+                <option value="">Keep Current / Default For Role</option>
+                {plansList.map((pl) => (
+                  <option key={pl.id} value={pl.id}>
+                    {pl.name} ({pl.isUnlimitedAi ? 'Unlimited AI' : `${pl.aiMonthlyLimit} AI/mo`} · {pl.allowedPagesCount}/{pl.totalWorkspacePages} Pages)
+                  </option>
+                ))}
               </select>
             </div>
           </div>

@@ -28,7 +28,7 @@ import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 const CURRENCIES = ['MYR', 'SGD', 'USD', 'JPY', 'THB', 'EUR', 'GBP', 'CNY', 'AUD', 'IDR'];
 
 export default function GroupTripsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   const [groups, setGroups] = useState<any[]>([]);
@@ -73,6 +73,10 @@ export default function GroupTripsPage() {
 
   const loadGroups = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('groups')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const res = await apiRequest<{ groups: any[] }>('/groups');
@@ -87,7 +91,7 @@ export default function GroupTripsPage() {
         setRefreshing(false);
       }
     },
-    [showError, showSuccess]
+    [canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

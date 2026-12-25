@@ -64,7 +64,7 @@ function getCurrentMonth() {
 }
 
 export default function BudgetsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 页面状态与月度筛选
@@ -98,6 +98,10 @@ export default function BudgetsPage() {
   // 3. 加载实时预算与消费预测数据
   const loadBudgets = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('budgets')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const res = await apiRequest<any>(`/budgets?month=${encodeURIComponent(month)}`);
@@ -111,7 +115,7 @@ export default function BudgetsPage() {
         setRefreshing(false);
       }
     },
-    [month, showError, showSuccess]
+    [month, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

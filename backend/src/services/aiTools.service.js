@@ -21,6 +21,7 @@ const notifDb = require('../notifications/db/notifications.db');
 const authDb = require('../auth/db/auth.db');
 const { sanitizeUser, normalizeUsername } = require('../auth/model/auth.model');
 const { getUserAiQuotaStatus } = require('./gemini.service');
+const { resolveUserPagePermissions } = require('./entitlements.service');
 const { insertAuditLog } = require('../audit/db/audit.db');
 const { isValidUuid, cleanLowerText, toMoney } = require('../middleware/security');
 
@@ -48,8 +49,17 @@ const TOOL_PAGE_MAP = {
   transaction_review: 'transactions',
 };
 
-// 2. 查询当前角色在数据库中的实时页面权限映射表
-async function getRoleAllowedPagesMap(role) {
+// 2. 查询当前用户在数据库中的实时页面权限映射表（方案 B：同时校验系统角色与生效自定义套餐）
+async function getUserAllowedPagesMap(userId, role) {
+  const { pageMap } = await resolveUserPagePermissions(userId, role);
+  return pageMap;
+}
+
+// 兼容旧签名（仅传 role 时退回角色查询）
+async function getRoleAllowedPagesMap(role, userId = null) {
+  if (userId) {
+    return getUserAllowedPagesMap(userId, role);
+  }
   const { rows } = await pool.query(
     'SELECT page_key, can_access FROM role_page_permissions WHERE role_key = $1',
     [role]
@@ -687,6 +697,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
 
 module.exports = {
   TOOL_PAGE_MAP,
+  getUserAllowedPagesMap,
   getRoleAllowedPagesMap,
   executeAiToolCall,
 };
