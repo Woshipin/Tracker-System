@@ -13,14 +13,22 @@ const { cacheDelPrefix } = require('../../config/cache');
 const { isValidUuid, sendSafeError } = require('../../middleware/security');
 const { generateSplitPaymentKit } = require('../services/duitnowQr.service');
 
-// 失效分账双方的 Dashboard 与侧边栏未付分账计数缓存
+// 失效分账双方的 Dashboard、通知逾期提醒与侧边栏未付分账计数缓存
 async function invalidateSplitCaches(ownerUserId, friendUserId = null) {
   const tasks = [];
   if (ownerUserId) {
-    tasks.push(cacheDelPrefix(`dash:${ownerUserId}`), cacheDelPrefix(`counts:${ownerUserId}`));
+    tasks.push(
+      cacheDelPrefix(`dash:${ownerUserId}`),
+      cacheDelPrefix(`counts:${ownerUserId}`),
+      cacheDelPrefix(`notif:${ownerUserId}:`)
+    );
   }
   if (friendUserId) {
-    tasks.push(cacheDelPrefix(`dash:${friendUserId}`), cacheDelPrefix(`counts:${friendUserId}`));
+    tasks.push(
+      cacheDelPrefix(`dash:${friendUserId}`),
+      cacheDelPrefix(`counts:${friendUserId}`),
+      cacheDelPrefix(`notif:${friendUserId}:`)
+    );
   }
   await Promise.all(tasks);
 }

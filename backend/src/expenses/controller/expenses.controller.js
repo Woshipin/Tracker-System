@@ -7,7 +7,7 @@ const { toExpenseDto, normalizeExpensePayload } = require('../model/expenses.mod
 const { assertAndConsumeAiQuota, scanExpenseReceipt } = require('../../services/gemini.service');
 const { parseQuickTransactionText } = require('../services/quickParser.service');
 const { convertToMyr } = require('../../fx/services/fx.service');
-const { cacheDelPrefix } = require('../../config/cache');
+const { cacheSet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
 const { enqueueJob } = require('../../services/queue.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { sendSafeError } = require('../../middleware/security');
@@ -17,13 +17,14 @@ async function invalidateUserExpenseCaches(userId) {
     cacheDelPrefix(`dash:${userId}`),
     cacheDelPrefix(`counts:${userId}`),
     cacheDelPrefix(`exp_cnt:${userId}`),
+    cacheDelPrefix(`exp_list:${userId}:`),
   ]);
 }
 
-// 1. 分页/游标查询支出列表
+// 1. 分页/游标查询支出列表（带 10s 单飞合并热点缓存 + 任意增删改 0 延迟即时失效）
 async function listExpenses(req, res) {
   try {
-    const result = await expensesDb.listUserExpenses(req.user.id, {
+    const queryOpts = {
       search: String(req.query.search || '').trim(),
       category: String(req.query.category || '').trim(),
       paymentMethod: String(req.query.payment_method || req.query.paymentMethod || '').trim(),
@@ -36,11 +37,26 @@ async function listExpenses(req, res) {
       limit: req.query.limit || 25,
       cursor: String(req.query.cursor || '').trim(),
       skipCount: req.query.skip_count === '1' || req.query.skipCount === 'true',
-    });
-    return res.json({
-      expenses: result.rows.map(toExpenseDto),
-      pagination: result.pagination,
-    });
+    };
+    const bypassCache = req.query.refresh === '1' || req.query.refresh === 'true';
+    const cacheKey = `exp_list:${req.user.id}:${JSON.stringify(queryOpts)}`;
+
+    const loadPayload = async () => {
+      const result = await expensesDb.listUserExpenses(req.user.id, queryOpts);
+      return {
+        expenses: result.rows.map(toExpenseDto),
+        pagination: result.pagination,
+      };
+    };
+
+    if (bypassCache || process.env.NODE_ENV === 'test') {
+      const fresh = await loadPayload();
+      if (process.env.NODE_ENV !== 'test') await cacheSet(cacheKey, fresh, 10);
+      return res.json(fresh);
+    }
+
+    const payload = await cacheGetOrLoad(cacheKey, 10, loadPayload);
+    return res.json(payload);
   } catch (err) {
     return sendSafeError(res, err, 'Failed To Load Expenses.');
   }

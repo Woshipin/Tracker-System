@@ -7,31 +7,52 @@ const { toNotificationDto } = require('../model/notifications.model');
 const { listOverdueSplitsForUser } = require('../../splits/db/splits.db');
 const { toSplitDto } = require('../../splits/model/splits.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
-const { cacheDelPrefix } = require('../../config/cache');
+const { cacheSet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
 const { sendSafeError } = require('../../middleware/security');
 
-// 1. 获取通知列表及超过 7 天未付款的好友分账警示
+// 1. 获取通知列表及超过 7 天未付款的好友分账警示（支持 10s 单飞合并缓存 + 写入即时失效）
 async function getMyNotifications(req, res) {
   try {
-    const [notifRes, overdueRows] = await Promise.all([
-      notifDb.listUserNotifications(req.user.id, {
-        search: String(req.query.search || '').trim(),
-        status: String(req.query.status || '').trim(),
-        month: String(req.query.month || '').trim(),
-        startDate: String(req.query.startDate || '').trim(),
-        endDate: String(req.query.endDate || '').trim(),
-        page: req.query.page,
-        limit: req.query.limit || 25,
-      }),
-      listOverdueSplitsForUser(req.user.id),
-    ]);
+    const search = String(req.query.search || '').trim();
+    const status = String(req.query.status || '').trim();
+    const month = String(req.query.month || '').trim();
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 25;
+    const bypassCache = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    return res.json({
-      unreadCount: notifRes.unreadCount,
-      notifications: notifRes.items.map(toNotificationDto),
-      overdue_splits: overdueRows.map(toSplitDto),
-      pagination: notifRes.pagination,
-    });
+    const cacheKey = `notif:${req.user.id}:${search}:${status}:${month}:${startDate}:${endDate}:${page}:${limit}`;
+    const loadPayload = async () => {
+      const [notifRes, overdueRows] = await Promise.all([
+        notifDb.listUserNotifications(req.user.id, {
+          search,
+          status,
+          month,
+          startDate,
+          endDate,
+          page,
+          limit,
+        }),
+        listOverdueSplitsForUser(req.user.id),
+      ]);
+
+      return {
+        unreadCount: notifRes.unreadCount,
+        notifications: notifRes.items.map(toNotificationDto),
+        overdue_splits: overdueRows.map(toSplitDto),
+        pagination: notifRes.pagination,
+      };
+    };
+
+    if (bypassCache || process.env.NODE_ENV === 'test') {
+      const fresh = await loadPayload();
+      if (process.env.NODE_ENV !== 'test') await cacheSet(cacheKey, fresh, 10);
+      return res.json(fresh);
+    }
+
+    const payload = await cacheGetOrLoad(cacheKey, 10, loadPayload);
+    return res.json(payload);
   } catch (err) {
     return sendSafeError(res, err);
   }

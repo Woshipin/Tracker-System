@@ -3,9 +3,18 @@
  */
 
 const pool = require('../../config/db');
+const { cacheDelPrefix } = require('../../config/cache');
 const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
-// 1. 新增系统或好友分账通知
+async function invalidateUserNotificationCaches(userId) {
+  if (!userId) return;
+  await Promise.all([
+    cacheDelPrefix(`notif:${userId}:`),
+    cacheDelPrefix(`counts:${userId}`),
+  ]);
+}
+
+// 1. 新增系统或好友分账通知（同步失效该用户通知与红点计数缓存，保证 0 延迟实时可见）
 async function createNotification({ userId, type = 'system', title, message, relatedId = '', relatedEntityId = '' }) {
   const { rows } = await pool.query(
     `INSERT INTO notifications (user_id, type, title, message, related_id)
@@ -13,6 +22,7 @@ async function createNotification({ userId, type = 'system', title, message, rel
      RETURNING *`,
     [userId, type, title, message, String(relatedId || relatedEntityId || '')]
   );
+  await invalidateUserNotificationCaches(userId);
   return rows[0];
 }
 
@@ -90,12 +100,14 @@ async function markNotificationRead(id, userId) {
     'UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2 RETURNING *',
     [id, userId]
   );
+  if (rows[0]) await invalidateUserNotificationCaches(userId);
   return rows[0] || null;
 }
 
 // 4. 标记全部通知已读
 async function markAllNotificationsRead(userId) {
   await pool.query('UPDATE notifications SET is_read = TRUE WHERE user_id = $1 AND is_read = FALSE', [userId]);
+  await invalidateUserNotificationCaches(userId);
 }
 
 module.exports = {

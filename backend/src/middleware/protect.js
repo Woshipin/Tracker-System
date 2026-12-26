@@ -45,21 +45,21 @@ async function verifyAccessToken(req, res, next) {
       return res.status(401).json({ error: 'Invalid Token Subject. Please Sign In Again.' });
     }
 
-    // 3a. 校验会话是否注销或超过 1 小时无操作（测试环境或缓存未命中时直查 DB，高并发下 15s 短缓存抗住连接洪峰）
+    // 3a. 校验会话是否注销或超过 1 小时无操作（测试环境直查 DB，生产/高并发环境使用 15s 单飞合并缓存杜绝过期击穿洪峰）
     if (decoded.sid && isValidUuid(decoded.sid)) {
       const sessCacheKey = `auth:sess:${decoded.sid}`;
-      let sess = process.env.NODE_ENV === 'test' ? null : await cacheGet(sessCacheKey);
-
-      if (!sess) {
+      const fetchSessionFromDb = async () => {
         const sessRes = await pool.query(
           'SELECT id, revoked, last_activity_at, expires_at FROM refresh_tokens WHERE id = $1 AND user_id = $2 LIMIT 1',
           [decoded.sid, decoded.sub]
         );
-        sess = sessRes.rows[0] || null;
-        if (sess && !sess.revoked && process.env.NODE_ENV !== 'test') {
-          await cacheSet(sessCacheKey, sess, 15);
-        }
-      }
+        return sessRes.rows[0] || null;
+      };
+
+      const sess =
+        process.env.NODE_ENV === 'test'
+          ? await fetchSessionFromDb()
+          : await cacheGetOrLoad(sessCacheKey, 15, fetchSessionFromDb);
 
       if (!sess || sess.revoked || new Date(sess.expires_at).getTime() <= Date.now()) {
         await cacheDel(sessCacheKey);

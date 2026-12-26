@@ -3,13 +3,23 @@
  */
 
 const pool = require('../../config/db');
-const { cacheGet, cacheGetOrLoad } = require('../../config/cache');
+const { cacheGet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
 const { encodeCursor, decodeCursor } = require('../../middleware/pagination');
 const {
   formatPgDate,
   assertValidDateFilters,
   monthToDateRange,
 } = require('../../middleware/security');
+
+async function invalidateExpenseLayerCaches(userId) {
+  if (!userId) return;
+  await Promise.all([
+    cacheDelPrefix(`exp_cnt:${userId}:`),
+    cacheDelPrefix(`exp_list:${userId}:`),
+    cacheDelPrefix(`dash:${userId}`),
+    cacheDelPrefix(`counts:${userId}`),
+  ]);
+}
 
 // 1. 分页查询用户支出及关联明细行（游标模式下免除冗余全表 COUNT(*)，1.05M 数据响应 < 3ms）
 async function listUserExpenses(
@@ -219,6 +229,7 @@ async function createExpenseWithItems(userId, data) {
     }
 
     await client.query('COMMIT');
+    await invalidateExpenseLayerCaches(userId);
     return { ...expense, items_line: savedItems };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -294,6 +305,7 @@ async function updateExpenseWithItems(expenseId, userId, data) {
     }
 
     await client.query('COMMIT');
+    await invalidateExpenseLayerCaches(userId);
     return { ...rows[0], items_line: savedItems };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -309,6 +321,7 @@ async function deleteExpense(expenseId, userId) {
     'DELETE FROM expenses WHERE id = $1 AND user_id = $2',
     [expenseId, userId]
   );
+  if (rowCount > 0) await invalidateExpenseLayerCaches(userId);
   return rowCount > 0;
 }
 
