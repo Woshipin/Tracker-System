@@ -22,6 +22,9 @@ const authDb = require('../auth/db/auth.db');
 const { sanitizeUser, normalizeUsername } = require('../auth/model/auth.model');
 const { getUserAiQuotaStatus } = require('./gemini.service');
 const { resolveUserPagePermissions } = require('./entitlements.service');
+const { convertToMyr } = require('../fx/services/fx.service');
+const { cacheDelPrefix } = require('../config/cache');
+const { invalidateAuthCache } = require('../middleware/protect');
 const { insertAuditLog } = require('../audit/db/audit.db');
 const { isValidUuid, cleanLowerText, toMoney } = require('../middleware/security');
 
@@ -157,11 +160,19 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         const normalized = normalizeExpensePayload({
           ...item,
           source: 'ai_chat',
-          currency: user.currency || 'MYR',
+          currency: item.currency || user.currency || 'MYR',
         });
+        const fx = await convertToMyr(normalized.total_price, normalized.currency);
+        normalized.exchange_rate = fx.exchange_rate;
+        normalized.base_amount_myr = fx.base_amount_myr;
         const created = await expensesDb.createExpenseWithItems(user.id, normalized);
         saved.push(toExpenseDto(created));
       }
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`exp_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -225,7 +236,15 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
               ]
             : target.items_line || [],
       });
+      const fx = await convertToMyr(nextPayload.total_price, nextPayload.currency);
+      nextPayload.exchange_rate = fx.exchange_rate;
+      nextPayload.base_amount_myr = fx.base_amount_myr;
       const updated = await expensesDb.updateExpenseWithItems(target.id, user.id, nextPayload);
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`exp_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -245,6 +264,11 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         return { name, ok: false, error: 'Could not find a matching expense record to delete.' };
       }
       await expensesDb.deleteExpense(target.id, user.id);
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`exp_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -261,9 +285,17 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
     if (name === 'income_add') {
       const normalized = normalizeIncomePayload({
         ...args,
-        currency: user.currency || 'MYR',
+        currency: args.currency || user.currency || 'MYR',
       });
+      const fx = await convertToMyr(normalized.total_amount, normalized.currency);
+      normalized.exchange_rate = fx.exchange_rate;
+      normalized.base_amount_myr = fx.base_amount_myr;
       const created = await incomeDb.createIncomeRecord(user.id, normalized);
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`inc_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -304,7 +336,15 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         total_amount: args.total_amount !== undefined ? toMoney(args.total_amount) : toMoney(target.total_amount),
         items_line: args.total_amount !== undefined ? [] : target.items_line || [],
       });
+      const fx = await convertToMyr(nextPayload.total_amount, nextPayload.currency);
+      nextPayload.exchange_rate = fx.exchange_rate;
+      nextPayload.base_amount_myr = fx.base_amount_myr;
       const updated = await incomeDb.updateIncomeRecord(target.id, user.id, nextPayload);
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`inc_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -324,6 +364,11 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         return { name, ok: false, error: 'Could not find a matching income record to delete.' };
       }
       await incomeDb.deleteIncomeRecord(target.id, user.id);
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        cacheDelPrefix(`inc_cnt:${user.id}`),
+      ]);
       await insertAuditLog({
         actorUserId: user.id,
         actor: `${user.fullName} (${user.email})`,
@@ -441,6 +486,11 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         target: `${created.friend_name} (${created.items_name})`,
         details: `AI created ${splitMode} split for ${created.friend_name} totaling ${grandTotal}.`,
       });
+      await Promise.all([
+        cacheDelPrefix(`dash:${user.id}`),
+        cacheDelPrefix(`counts:${user.id}`),
+        friendUser ? cacheDelPrefix(`counts:${friendUser.id}`) : Promise.resolve(),
+      ]);
       return { name, ok: true, mutatedModule: 'splits', result: { split: toSplitDto(created) } };
     }
 
@@ -670,6 +720,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         target: `Profile ${updated.email}`,
         details: `AI updated safe profile fields for ${updated.email}.`,
       });
+      await invalidateAuthCache(user.id);
       return { name, ok: true, mutatedModule: 'profile', result: { user: sanitizeUser(updated) } };
     }
 

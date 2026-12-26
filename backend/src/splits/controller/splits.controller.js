@@ -9,8 +9,21 @@ const { getExpenseById } = require('../../expenses/db/expenses.db');
 const { findFriendRecordById } = require('../../friends/db/friends.db');
 const { createNotification } = require('../../notifications/db/notifications.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
-const { isValidUuid } = require('../../middleware/security');
+const { cacheDelPrefix } = require('../../config/cache');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
 const { generateSplitPaymentKit } = require('../services/duitnowQr.service');
+
+// 失效分账双方的 Dashboard 与侧边栏未付分账计数缓存
+async function invalidateSplitCaches(ownerUserId, friendUserId = null) {
+  const tasks = [];
+  if (ownerUserId) {
+    tasks.push(cacheDelPrefix(`dash:${ownerUserId}`), cacheDelPrefix(`counts:${ownerUserId}`));
+  }
+  if (friendUserId) {
+    tasks.push(cacheDelPrefix(`dash:${friendUserId}`), cacheDelPrefix(`counts:${friendUserId}`));
+  }
+  await Promise.all(tasks);
+}
 
 // 1. 分页查询好友分账列表（包含超过 7 天未付款的顶部红框列表）
 async function getSplits(req, res) {
@@ -33,7 +46,7 @@ async function getSplits(req, res) {
       pagination: result.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -171,6 +184,7 @@ async function createExpenseSplit(req, res) {
       payment_note: paymentNote,
     });
 
+    await invalidateSplitCaches(req.user.id, friendUserId);
     // 若被标记的好友是已注册账号，立即发送「朋友邀请你付款」通知
     if (friendUserId) {
       await createNotification({
@@ -200,7 +214,7 @@ async function createExpenseSplit(req, res) {
       split: toSplitDto(full),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -224,6 +238,7 @@ async function updateExpenseSplit(req, res) {
       status,
       payment_note: body.payment_note !== undefined ? String(body.payment_note).trim() : undefined,
     });
+    await invalidateSplitCaches(existing.owner_user_id, existing.friend_user_id);
 
     const updated = await splitsDb.findSplitWithDetails(req.params.id);
 
@@ -242,7 +257,7 @@ async function updateExpenseSplit(req, res) {
       split: toSplitDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -262,7 +277,11 @@ async function paySplit(req, res) {
 
     const paymentNote = String(req.body?.payment_note || req.body?.paymentNote || '').trim();
     const paymentMethod = req.body?.payment_method ? String(req.body.payment_method).trim().toLowerCase() : null;
-    await splitsDb.markSplitPaid(split.id, { paymentNote, paymentMethod });
+    const marked = await splitsDb.markSplitPaid(split.id, { paymentNote, paymentMethod });
+    if (!marked) {
+      return res.status(400).json({ error: 'This Split Has Already Been Marked As Paid.' });
+    }
+    await invalidateSplitCaches(split.owner_user_id, split.friend_user_id);
 
     // 发送「好友已付款」通知给账单发起人或确认通知给好友
     if (split.friend_user_id === req.user.id) {
@@ -303,7 +322,7 @@ async function paySplit(req, res) {
       split: toSplitDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -339,7 +358,7 @@ async function remindSplit(req, res) {
 
     return res.json({ message: `Payment Reminder Sent To ${split.friend_name} Successfully.` });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -351,6 +370,7 @@ async function removeSplit(req, res) {
       return res.status(404).json({ error: 'Split Record Not Found.' });
     }
     await splitsDb.deleteSplit(req.params.id, req.user.id);
+    await invalidateSplitCaches(existing.owner_user_id, existing.friend_user_id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -364,7 +384,7 @@ async function removeSplit(req, res) {
 
     return res.json({ message: 'Split Record Removed Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -392,7 +412,7 @@ async function getSplitShareQr(req, res) {
       ...kit,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -439,7 +459,7 @@ async function getPublicSplitByToken(req, res) {
       whatsapp_url: kit.whatsapp_url,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -457,7 +477,11 @@ async function confirmPublicSplitPaid(req, res) {
     }
 
     const payerNote = String(req.body?.payment_note || 'Paid via DuitNow QR Share Link').trim().slice(0, 200);
-    await splitsDb.markSplitPaid(split.id, { paymentNote: payerNote, paymentMethod: 'duitnow' });
+    const marked = await splitsDb.markSplitPaid(split.id, { paymentNote: payerNote, paymentMethod: 'duitnow' });
+    if (!marked) {
+      return res.json({ message: 'This Split Has Already Been Paid.', status: 'paid' });
+    }
+    await invalidateSplitCaches(split.owner_user_id, split.friend_user_id);
 
     await createNotification({
       userId: split.owner_user_id,
@@ -483,7 +507,7 @@ async function confirmPublicSplitPaid(req, res) {
       status: 'paid',
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

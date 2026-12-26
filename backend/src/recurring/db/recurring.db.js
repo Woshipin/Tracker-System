@@ -197,7 +197,7 @@ async function detectRecurringCandidates(userId) {
 }
 
 // 4. 执行单条周期规则（真正生成一条 Expense 或 Income 存入 PostgreSQL 并推进下次日期）
-async function executeRuleNow(rule) {
+async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
   const now = new Date();
   const runDate = formatPgDate(now);
   const runTime = now.toTimeString().slice(0, 8);
@@ -257,14 +257,23 @@ async function executeRuleNow(rule) {
     });
   }
 
-  const nextDate = advanceRunDate(rule.next_run_date || runDate, rule.frequency);
-  const { rows } = await pool.query(
-    `UPDATE recurring_rules
-     SET last_run_date = $1, next_run_date = $2, updated_at = NOW()
-     WHERE id = $3
-     RETURNING *`,
-    [runDate, nextDate, rule.id]
-  );
+  let updatedRow;
+  let nextDate;
+  if (alreadyAdvanced) {
+    const res = await pool.query('SELECT * FROM recurring_rules WHERE id = $1 LIMIT 1', [rule.id]);
+    updatedRow = res.rows[0];
+    nextDate = formatPgDate(updatedRow?.next_run_date);
+  } else {
+    nextDate = advanceRunDate(rule.next_run_date || runDate, rule.frequency);
+    const { rows } = await pool.query(
+      `UPDATE recurring_rules
+       SET last_run_date = $1, next_run_date = $2, updated_at = NOW()
+       WHERE id = $3
+       RETURNING *`,
+      [runDate, nextDate, rule.id]
+    );
+    updatedRow = rows[0];
+  }
 
   await createNotification({
     userId: rule.user_id,
@@ -275,25 +284,55 @@ async function executeRuleNow(rule) {
     relatedEntityId: createdRecord.id,
   });
 
-  return { rule: toRuleDto(rows[0]), createdRecord };
+  return { rule: toRuleDto(updatedRow), createdRecord };
 }
 
-// 5. 批量执行到期规则（可限定单个用户或全平台后台队列）
+// 5. 批量执行到期规则（采用 FOR UPDATE SKIP LOCKED 行锁防并发重复入账）
 async function processDueRecurringRules(userId = null) {
   const today = formatPgDate(new Date());
   const params = [today];
-  let sql = `SELECT * FROM recurring_rules WHERE status = 'active' AND auto_create = TRUE AND next_run_date <= $1::date`;
+  let sql = `SELECT id FROM recurring_rules WHERE status = 'active' AND auto_create = TRUE AND next_run_date <= $1::date`;
   if (userId) {
     params.push(userId);
     sql += ` AND user_id = $2`;
   }
   sql += ' ORDER BY next_run_date ASC LIMIT 100';
 
-  const { rows } = await pool.query(sql, params);
+  const { rows: candidateIds } = await pool.query(sql, params);
   const executed = [];
-  for (const r of rows) {
-    const res = await executeRuleNow(toRuleDto(r));
-    executed.push(res);
+
+  for (const item of candidateIds) {
+    const client = await pool.connect();
+    let lockedRule = null;
+    try {
+      await client.query('BEGIN');
+      const lockRes = await client.query(
+        `SELECT * FROM recurring_rules
+         WHERE id = $1 AND status = 'active' AND auto_create = TRUE AND next_run_date <= $2::date
+         FOR UPDATE SKIP LOCKED`,
+        [item.id, today]
+      );
+      if (lockRes.rows[0]) {
+        lockedRule = toRuleDto(lockRes.rows[0]);
+        // 先推进下次执行日期，确保并发请求绝不会二次触发同一周期
+        const nextDate = advanceRunDate(lockedRule.next_run_date || today, lockedRule.frequency);
+        await client.query(
+          'UPDATE recurring_rules SET last_run_date = $1, next_run_date = $2, updated_at = NOW() WHERE id = $3',
+          [today, nextDate, lockedRule.id]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    if (lockedRule) {
+      const res = await executeRuleNow(lockedRule, { alreadyAdvanced: true });
+      executed.push(res);
+    }
   }
   return executed;
 }

@@ -55,8 +55,8 @@ async function runRolesMigration() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_role_page_role ON role_page_permissions(role_key, sort_order);');
 
-    // 3. 清理已移除的 Invoice Manager 权限项
-    await client.query("DELETE FROM role_page_permissions WHERE page_key = 'invoices'");
+    // 3. 清理已移除的 Invoice Manager 与旧版冗余 admin_billing 权限项
+    await client.query("DELETE FROM role_page_permissions WHERE page_key IN ('invoices', 'admin_billing')");
 
     // 4. 写入或同步最新页面名称与顺序
     for (const p of DEFAULT_PAGES) {

@@ -4,6 +4,7 @@
 
 const auditDb = require('../db/audit.db');
 const { toAuditLogDto } = require('../model/audit.model');
+const { sendSafeError } = require('../../middleware/security');
 
 // 1. 分页查询审计日志
 async function getAuditLogs(req, res) {
@@ -26,7 +27,7 @@ async function getAuditLogs(req, res) {
       limit: result.pagination.limit,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -51,7 +52,7 @@ async function createAuditNote(req, res) {
       log: toAuditLogDto(created),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -64,7 +65,7 @@ async function deleteAuditLog(req, res) {
     }
     return res.json({ message: 'Audit Log Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

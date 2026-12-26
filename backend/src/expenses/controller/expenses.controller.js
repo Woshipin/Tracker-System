@@ -1,5 +1,5 @@
 /**
- * 文件说明：支出模块控制器（CRUD + AI 收据扫描 + 语音/WhatsApp 快捷记账 + 多币种实时换算 + 预算超速预警联动）
+ * 文件说明：支出模块控制器（CRUD + AI 收据扫描 + 语音/WhatsApp 快捷记账 + 多币种实时换算 + 预算超速预警联动 + 缓存同步）
  */
 
 const expensesDb = require('../db/expenses.db');
@@ -10,6 +10,15 @@ const { convertToMyr } = require('../../fx/services/fx.service');
 const { cacheDelPrefix } = require('../../config/cache');
 const { enqueueJob } = require('../../services/queue.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { sendSafeError } = require('../../middleware/security');
+
+async function invalidateUserExpenseCaches(userId) {
+  await Promise.all([
+    cacheDelPrefix(`dash:${userId}`),
+    cacheDelPrefix(`counts:${userId}`),
+    cacheDelPrefix(`exp_cnt:${userId}`),
+  ]);
+}
 
 // 1. 分页/游标查询支出列表
 async function listExpenses(req, res) {
@@ -26,13 +35,14 @@ async function listExpenses(req, res) {
       page: req.query.page,
       limit: req.query.limit || 25,
       cursor: String(req.query.cursor || '').trim(),
+      skipCount: req.query.skip_count === '1' || req.query.skipCount === 'true',
     });
     return res.json({
       expenses: result.rows.map(toExpenseDto),
       pagination: result.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Expenses.');
   }
 }
 
@@ -56,7 +66,7 @@ async function createExpense(req, res) {
     data.base_amount_myr = fx.base_amount_myr;
 
     const saved = await expensesDb.createExpenseWithItems(req.user.id, data);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await invalidateUserExpenseCaches(req.user.id);
     await enqueueJob('check_budget_pace_alerts', {
       userId: req.user.id,
       month: String(data.date || '').slice(0, 7),
@@ -77,7 +87,7 @@ async function createExpense(req, res) {
       expense: toExpenseDto(saved),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Create Expense.');
   }
 }
 
@@ -102,7 +112,7 @@ async function updateExpense(req, res) {
       return res.status(404).json({ error: 'Expense Record Not Found.' });
     }
 
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await invalidateUserExpenseCaches(req.user.id);
     await enqueueJob('check_budget_pace_alerts', {
       userId: req.user.id,
       month: String(data.date || '').slice(0, 7),
@@ -123,7 +133,7 @@ async function updateExpense(req, res) {
       expense: toExpenseDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update Expense.');
   }
 }
 
@@ -135,7 +145,7 @@ async function removeExpense(req, res) {
       return res.status(404).json({ error: 'Expense Record Not Found.' });
     }
     await expensesDb.deleteExpense(req.params.id, req.user.id);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await invalidateUserExpenseCaches(req.user.id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -149,7 +159,7 @@ async function removeExpense(req, res) {
 
     return res.json({ message: 'Expense Record Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Delete Expense.');
   }
 }
 
@@ -177,7 +187,7 @@ async function aiScanExpense(req, res) {
     if (autoSave) {
       const saved = await expensesDb.createExpenseWithItems(req.user.id, normalized);
       savedExpense = toExpenseDto(saved);
-      await cacheDelPrefix(`dash:${req.user.id}`);
+      await invalidateUserExpenseCaches(req.user.id);
       await enqueueJob('check_budget_pace_alerts', {
         userId: req.user.id,
         month: String(normalized.date || '').slice(0, 7),
@@ -203,7 +213,7 @@ async function aiScanExpense(req, res) {
       aiQuota: quota,
     });
   } catch (err) {
-    return res.status(err.statusCode || 500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Scan Expense Receipt.');
   }
 }
 
@@ -218,11 +228,15 @@ async function quickParseExpense(req, res) {
       });
     }
 
+    const fx = await convertToMyr(parsed.total_price, parsed.currency || req.user.currency || 'MYR');
+    parsed.exchange_rate = fx.exchange_rate;
+    parsed.base_amount_myr = fx.base_amount_myr;
+
     let savedExpense = null;
     if (auto_save) {
       const saved = await expensesDb.createExpenseWithItems(req.user.id, parsed);
       savedExpense = toExpenseDto(saved);
-      await cacheDelPrefix(`dash:${req.user.id}`);
+      await invalidateUserExpenseCaches(req.user.id);
       await enqueueJob('check_budget_pace_alerts', {
         userId: req.user.id,
         month: String(parsed.date || '').slice(0, 7),
@@ -246,7 +260,7 @@ async function quickParseExpense(req, res) {
       expense: savedExpense,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Parse Quick Expense.');
   }
 }
 

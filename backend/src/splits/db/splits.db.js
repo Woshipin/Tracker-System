@@ -224,7 +224,7 @@ async function updateSplit(splitId, ownerUserId, fields) {
   return rows[0] || null;
 }
 
-// 6. 标记分账已付款
+// 6. 原子标记分账已付款（WHERE LOWER(status) <> 'paid' 防止并发重复点击产生重复通知）
 async function markSplitPaid(splitId, { paymentNote = '', paymentMethod = null } = {}) {
   const now = new Date();
   const payDate = now.toISOString().slice(0, 10);
@@ -238,7 +238,7 @@ async function markSplitPaid(splitId, { paymentNote = '', paymentMethod = null }
          payment_time = $4,
          paid_at = NOW(),
          updated_at = NOW()
-     WHERE id = $5
+     WHERE id = $5 AND LOWER(status) <> 'paid'
      RETURNING *`,
     [paymentNote, paymentMethod || null, payDate, payTime, splitId]
   );

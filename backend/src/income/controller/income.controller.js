@@ -1,5 +1,5 @@
 /**
- * 文件说明：收入模块控制器（支持多产品明细行 CRUD、AI 单据扫描与审计日志）
+ * 文件说明：收入模块控制器（支持多产品明细行 CRUD、多币种 MYR 实时换算、AI 单据扫描、快捷记账、缓存同步与审计日志）
  */
 
 const incomeDb = require('../db/income.db');
@@ -9,6 +9,15 @@ const { convertToMyr } = require('../../fx/services/fx.service');
 const { parseQuickTransactionText } = require('../../expenses/services/quickParser.service');
 const { cacheDelPrefix } = require('../../config/cache');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { sendSafeError } = require('../../middleware/security');
+
+async function invalidateUserIncomeCaches(userId) {
+  await Promise.all([
+    cacheDelPrefix(`dash:${userId}`),
+    cacheDelPrefix(`counts:${userId}`),
+    cacheDelPrefix(`inc_cnt:${userId}`),
+  ]);
+}
 
 // 1. 分页查询收入记录
 async function listIncome(req, res) {
@@ -22,13 +31,14 @@ async function listIncome(req, res) {
       page: req.query.page,
       limit: req.query.limit || 25,
       cursor: String(req.query.cursor || '').trim(),
+      skipCount: req.query.skip_count === '1' || req.query.skipCount === 'true',
     });
     return res.json({
       income: result.rows.map(toIncomeDto),
       pagination: result.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Income Records.');
   }
 }
 
@@ -52,7 +62,7 @@ async function createIncome(req, res) {
     data.base_amount_myr = fx.base_amount_myr;
 
     const saved = await incomeDb.createIncomeRecord(req.user.id, data);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await invalidateUserIncomeCaches(req.user.id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -69,7 +79,7 @@ async function createIncome(req, res) {
       income: toIncomeDto(saved),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Create Income Record.');
   }
 }
 
@@ -93,7 +103,7 @@ async function updateIncome(req, res) {
     if (!updated) {
       return res.status(404).json({ error: 'Income Record Not Found.' });
     }
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await invalidateUserIncomeCaches(req.user.id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -110,11 +120,11 @@ async function updateIncome(req, res) {
       income: toIncomeDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update Income Record.');
   }
 }
 
-// 4. 删除收入记录
+// 4. 删除收入记录（同步清理 Dashboard 与侧边栏计数缓存）
 async function removeIncome(req, res) {
   try {
     const existing = await incomeDb.getIncomeById(req.params.id, req.user.id);
@@ -122,6 +132,7 @@ async function removeIncome(req, res) {
       return res.status(404).json({ error: 'Income Record Not Found.' });
     }
     await incomeDb.deleteIncomeRecord(req.params.id, req.user.id);
+    await invalidateUserIncomeCaches(req.user.id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -135,11 +146,11 @@ async function removeIncome(req, res) {
 
     return res.json({ message: 'Income Record Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Delete Income Record.');
   }
 }
 
-// 5. AI 扫描收入/销售单据并保存至数据库
+// 5. AI 扫描收入/销售单据并保存至数据库（自动执行外币 MYR 换算并清理缓存）
 async function aiScanIncome(req, res) {
   try {
     if (!req.file) {
@@ -153,12 +164,16 @@ async function aiScanIncome(req, res) {
       source: 'ai_scan',
       currency: extracted.currency || req.user.currency || 'MYR',
     });
+    const fx = await convertToMyr(normalized.total_amount, normalized.currency);
+    normalized.exchange_rate = fx.exchange_rate;
+    normalized.base_amount_myr = fx.base_amount_myr;
 
     const autoSave = String(req.body?.autoSave || 'true') === 'true';
     let savedIncome = null;
     if (autoSave) {
       const saved = await incomeDb.createIncomeRecord(req.user.id, normalized);
       savedIncome = toIncomeDto(saved);
+      await invalidateUserIncomeCaches(req.user.id);
     }
 
     await insertAuditLog({
@@ -180,11 +195,11 @@ async function aiScanIncome(req, res) {
       aiQuota: quota,
     });
   } catch (err) {
-    return res.status(err.statusCode || 500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Scan Income Slip.');
   }
 }
 
-// 6. 免费语音 / WhatsApp 快捷收入解析
+// 6. 免费语音 / WhatsApp 快捷收入解析（补齐外币换算与审计留痕）
 async function quickParseIncome(req, res) {
   try {
     const { text, auto_save = false } = req.validatedBody || req.body || {};
@@ -194,11 +209,24 @@ async function quickParseIncome(req, res) {
         error: 'Could Not Detect An Amount. Try Saying e.g. "Sold Keyboard RM 220".',
       });
     }
+    const fx = await convertToMyr(parsed.total_amount, parsed.currency || req.user.currency || 'MYR');
+    parsed.exchange_rate = fx.exchange_rate;
+    parsed.base_amount_myr = fx.base_amount_myr;
+
     let savedIncome = null;
     if (auto_save) {
       const saved = await incomeDb.createIncomeRecord(req.user.id, parsed);
       savedIncome = toIncomeDto(saved);
-      await cacheDelPrefix(`dash:${req.user.id}`);
+      await invalidateUserIncomeCaches(req.user.id);
+      await insertAuditLog({
+        actorUserId: req.user.id,
+        actor: `${req.user.fullName} (${req.user.email})`,
+        role: req.user.role,
+        module: 'Income',
+        action: 'Voice/WhatsApp Quick Log',
+        target: `Income ${parsed.income_name}`,
+        details: `Quick logged income ${parsed.currency} ${parsed.total_amount.toFixed(2)} from voice/WhatsApp note.`,
+      });
     }
     return res.status(auto_save ? 201 : 200).json({
       message: auto_save ? 'Quick Income Saved To Database.' : 'Quick Income Parsed Successfully.',
@@ -206,7 +234,7 @@ async function quickParseIncome(req, res) {
       income: savedIncome,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Parse Quick Income.');
   }
 }
 

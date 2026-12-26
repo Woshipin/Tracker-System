@@ -1,11 +1,12 @@
 /**
- * 文件说明：角色与页面权限矩阵控制器（实时生效并自动写入审计日志）
+ * 文件说明：角色与页面权限矩阵控制器（实时生效、同步清理权益缓存并自动写入审计日志）
  */
 
 const rolesDb = require('../db/roles.db');
 const { formatRoleMatrix } = require('../model/roles.model');
-const { resolveUserPagePermissions } = require('../../services/entitlements.service');
+const { resolveUserPagePermissions, invalidateEntitlementsCache } = require('../../services/entitlements.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { sendSafeError } = require('../../middleware/security');
 
 // 1. 获取完整角色权限矩阵
 async function getMatrix(req, res) {
@@ -13,7 +14,7 @@ async function getMatrix(req, res) {
     const rows = await rolesDb.getAllRolePermissions();
     return res.json(formatRoleMatrix(rows));
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Role Matrix.');
   }
 }
 
@@ -27,11 +28,11 @@ async function getMyPermissions(req, res) {
       pages,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load User Permissions.');
   }
 }
 
-// 3. 更新单个角色对某个页面的访问权限
+// 3. 更新单个角色对某个页面的访问权限（修改后立即失效全站权益缓存）
 async function updateMatrixCell(req, res) {
   try {
     const { roleKey, pageKey, canAccess } = req.body || {};
@@ -46,6 +47,7 @@ async function updateMatrixCell(req, res) {
     if (!updated) {
       return res.status(404).json({ error: 'Role Permission Entry Not Found.' });
     }
+    await invalidateEntitlementsCache();
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -63,7 +65,7 @@ async function updateMatrixCell(req, res) {
       ...formatRoleMatrix(rows),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update Role Permission.');
   }
 }
 

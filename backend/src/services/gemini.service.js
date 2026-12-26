@@ -72,27 +72,58 @@ async function getUserAiQuotaStatus(userId, userRole) {
   };
 }
 
-// 4. 校验并扣减一次 AI 使用次数
+// 4. 事务级原子校验并扣减一次 AI 使用次数（通过用户行锁 FOR UPDATE 彻底防止高并发超额刷用）
 async function assertAndConsumeAiQuota(userId, userRole, featureType) {
-  const status = await getUserAiQuotaStatus(userId, userRole);
-  if (!status.isUnlimited && status.used >= status.limit) {
-    const err = new Error(
-      `Monthly AI Usage Limit Reached (${status.used}/${status.limit} On ${status.planName}). Upgrade Your Plan For More AI Scans & Analyses.`
+  const billingMonth = getCurrentBillingMonth();
+  const isStaff = userRole === 'superadmin' || userRole === 'admin';
+  const plan = isStaff ? null : await getUserEffectivePlan(userId, userRole);
+  const limit = isStaff ? -1 : Number(plan.aiMonthlyLimit);
+  const isUnlimited = limit < 0;
+  const planName = isStaff ? (userRole === 'superadmin' ? 'Super Admin' : 'Admin') : plan.name;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // 锁定当前用户行，使同一账号的并发 AI 请求串行排队核验额度
+    await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+
+    const usedRes = await client.query(
+      'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',
+      [userId, billingMonth]
     );
-    err.statusCode = 403;
+    const used = usedRes.rows[0]?.used || 0;
+
+    if (!isUnlimited && used >= limit) {
+      await client.query('ROLLBACK');
+      const err = new Error(
+        `Monthly AI Usage Limit Reached (${used}/${limit} On ${planName}). Upgrade Your Plan For More AI Scans & Analyses.`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    await client.query(
+      'INSERT INTO ai_usage_logs (user_id, feature_type, billing_month) VALUES ($1, $2, $3)',
+      [userId, featureType, billingMonth]
+    );
+    await client.query('COMMIT');
+
+    return {
+      billingMonth,
+      used: used + 1,
+      limit,
+      remaining: isUnlimited ? -1 : Math.max(0, limit - (used + 1)),
+      isUnlimited,
+      planId: plan?.id || null,
+      planName,
+      provider: getActiveAiProviderInfo(),
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     throw err;
+  } finally {
+    client.release();
   }
-
-  await pool.query(
-    'INSERT INTO ai_usage_logs (user_id, feature_type, billing_month) VALUES ($1, $2, $3)',
-    [userId, featureType, status.billingMonth]
-  );
-
-  return {
-    ...status,
-    used: status.used + 1,
-    remaining: status.isUnlimited ? -1 : Math.max(0, status.limit - (status.used + 1)),
-  };
 }
 
 // 5. 清理 AI 返回的 Markdown 代码块，提取纯 JSON

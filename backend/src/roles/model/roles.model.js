@@ -1,9 +1,10 @@
 /**
- * File: Roles Module Model Formatter
+ * 文件说明：角色权限矩阵数据格式化模型（将扁平权限表聚合为前端二维表格所需的 roles + pages 结构）
  */
 
 const { ROLE_LABELS } = require('../../auth/model/auth.model');
 
+// 1. 组装二维角色权限矩阵 DTO
 function formatRoleMatrix(rows) {
   const pageMap = new Map();
   for (const r of rows) {

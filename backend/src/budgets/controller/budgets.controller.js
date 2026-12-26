@@ -5,6 +5,7 @@
 const budgetsDb = require('../db/budgets.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { cacheDelPrefix } = require('../../config/cache');
+const { sendSafeError } = require('../../middleware/security');
 
 async function list(req, res) {
   try {
@@ -12,7 +13,7 @@ async function list(req, res) {
     const data = await budgetsDb.listBudgetsWithProgress(req.user.id, month);
     return res.json(data);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -20,7 +21,7 @@ async function create(req, res) {
   try {
     const saved = await budgetsDb.upsertBudget(req.user.id, req.validatedBody || req.body);
     await budgetsDb.evaluateBudgetPaceAlerts(req.user.id, saved.budget_month);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await Promise.all([cacheDelPrefix(`dash:${req.user.id}`), cacheDelPrefix(`counts:${req.user.id}`)]);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -39,7 +40,7 @@ async function create(req, res) {
       budget: enriched,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -52,7 +53,7 @@ async function update(req, res) {
     );
     if (!updated) return res.status(404).json({ error: 'Budget Record Not Found.' });
     await budgetsDb.evaluateBudgetPaceAlerts(req.user.id, updated.budget_month);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await Promise.all([cacheDelPrefix(`dash:${req.user.id}`), cacheDelPrefix(`counts:${req.user.id}`)]);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -66,7 +67,7 @@ async function update(req, res) {
 
     return res.json({ message: 'Budget Updated Successfully.', budget: updated });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -74,7 +75,7 @@ async function remove(req, res) {
   try {
     const ok = await budgetsDb.deleteBudgetById(req.params.id, req.user.id);
     if (!ok) return res.status(404).json({ error: 'Budget Record Not Found.' });
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await Promise.all([cacheDelPrefix(`dash:${req.user.id}`), cacheDelPrefix(`counts:${req.user.id}`)]);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -88,7 +89,7 @@ async function remove(req, res) {
 
     return res.json({ message: 'Budget Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

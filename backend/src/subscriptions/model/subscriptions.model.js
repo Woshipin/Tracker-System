@@ -1,7 +1,8 @@
 /**
- * File: Subscriptions Module Model & Helpers
+ * 文件说明：订阅、支付卡与交易收据数据模型（含卡品牌自动识别、收据号生成与脱敏 DTO 转换）
  */
 
+// 1. 根据银行卡前几位 BIN 识别发卡组织（Visa / Mastercard / Amex / UnionPay）
 function detectCardBrand(digits) {
   if (/^4/.test(digits)) return 'Visa';
   if (/^(5[1-5]|2[2-7])/.test(digits)) return 'Mastercard';
@@ -10,6 +11,7 @@ function detectCardBrand(digits) {
   return 'Visa';
 }
 
+// 2. 生成官方订阅收据编号与唯一交易流水号
 function generateReceiptNo() {
   const year = new Date().getFullYear();
   const rand = String(Math.floor(100000 + Math.random() * 900000));
@@ -21,6 +23,7 @@ function generateTransactionRef() {
   return `TXN-${Date.now().toString().slice(-5)}${rand}`;
 }
 
+// 3. 脱敏支付卡 DTO（仅输出后四位与掩码，绝不包含完整卡号与 CVV）
 function toCardDto(row) {
   return {
     id: row.id,
@@ -41,6 +44,7 @@ function toCardDto(row) {
   };
 }
 
+// 4. 订阅记录与支付交易收据 DTO
 function toSubscriptionDto(row) {
   if (!row) return null;
   return {

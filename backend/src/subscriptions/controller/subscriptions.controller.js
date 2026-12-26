@@ -16,7 +16,9 @@ const {
 const { createNotification } = require('../../notifications/db/notifications.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const chatDb = require('../../chat/db/chat.db');
-const { isValidUuid } = require('../../middleware/security');
+const { cacheDelPrefix } = require('../../config/cache');
+const { invalidateAuthCache } = require('../../middleware/protect');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
 
 // 1. 获取当前用户的订阅、支付卡及分页交易收据
 async function getMyBilling(req, res) {
@@ -45,7 +47,7 @@ async function getMyBilling(req, res) {
       pagination: txResult.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -202,6 +204,8 @@ async function checkoutSubscription(req, res) {
     const newTx = txRes.rows[0];
 
     await client.query('COMMIT');
+    await invalidateAuthCache(req.user.id);
+    await cacheDelPrefix('counts:');
 
     await createNotification({
       userId: req.user.id,
@@ -230,7 +234,7 @@ async function checkoutSubscription(req, res) {
     });
   } catch (err) {
     await client.query('ROLLBACK');
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Process Subscription Checkout.');
   } finally {
     client.release();
   }
@@ -270,7 +274,7 @@ async function toggleAutoRenew(req, res) {
       subscription: toSubscriptionDto(upd.rows[0]),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -283,7 +287,7 @@ async function listMyCards(req, res) {
     });
     return res.json({ cards: cards.map(toCardDto) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -296,7 +300,7 @@ async function getMyCardById(req, res) {
     }
     return res.json({ card: toCardDto(card) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -359,7 +363,7 @@ async function addSavedCard(req, res) {
       card: toCardDto(created),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -428,7 +432,7 @@ async function editSavedCard(req, res) {
       card: toCardDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -453,7 +457,7 @@ async function removeSavedCard(req, res) {
 
     return res.json({ message: 'Saved Payment Card Removed And Linked Auto-Renewal Paused.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -594,7 +598,7 @@ async function getAdminOverview(req, res) {
     const payload = await buildAdminOverviewPayload(filterArgs);
     return res.json(payload);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -673,7 +677,7 @@ async function runSaasExecutiveAiAnalysis(req, res) {
       messages: [userMsg, assistantMsg],
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -774,7 +778,7 @@ async function chatSaasExecutiveAi(req, res) {
       provider: 'saas_executive_ai',
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -792,6 +796,15 @@ async function processDueRenewals() {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // 并发安全行锁（SKIP LOCKED），防止多实例或重叠定时器重复扣款续费
+      const lockRes = await client.query(
+        "SELECT id FROM subscriptions WHERE id = $1 AND LOWER(status) = 'active' AND auto_renew = TRUE AND expires_at <= NOW() FOR UPDATE SKIP LOCKED",
+        [sub.id]
+      );
+      if (lockRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        continue;
+      }
       const days = sub.billing_cycle === 'annual' ? 365 : 30;
       const newExpires = new Date(Date.now() + days * 86400000);
       await client.query(
@@ -824,6 +837,8 @@ async function processDueRenewals() {
         ]
       );
       await client.query('COMMIT');
+    await invalidateAuthCache(req.user.id);
+    await cacheDelPrefix('counts:');
 
       await createNotification({
         userId: sub.user_id,

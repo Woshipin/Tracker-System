@@ -5,6 +5,7 @@
 const recurringDb = require('../db/recurring.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { cacheDelPrefix } = require('../../config/cache');
+const { sendSafeError } = require('../../middleware/security');
 
 async function list(req, res) {
   try {
@@ -52,13 +53,14 @@ async function list(req, res) {
       },
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
 async function create(req, res) {
   try {
     const created = await recurringDb.createRule(req.user.id, req.validatedBody || req.body);
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -70,7 +72,7 @@ async function create(req, res) {
     });
     return res.status(201).json({ message: 'Recurring Rule Created Successfully.', rule: created });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -78,6 +80,7 @@ async function update(req, res) {
   try {
     const updated = await recurringDb.updateRule(req.params.id, req.user.id, req.validatedBody || req.body);
     if (!updated) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -89,7 +92,7 @@ async function update(req, res) {
     });
     return res.json({ message: 'Recurring Rule Updated Successfully.', rule: updated });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -97,6 +100,7 @@ async function remove(req, res) {
   try {
     const ok = await recurringDb.deleteRule(req.params.id, req.user.id);
     if (!ok) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -108,7 +112,7 @@ async function remove(req, res) {
     });
     return res.json({ message: 'Recurring Rule Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -117,7 +121,12 @@ async function runNow(req, res) {
     const rule = await recurringDb.getRuleById(req.params.id, req.user.id);
     if (!rule) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
     const result = await recurringDb.executeRuleNow(rule);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await Promise.all([
+      cacheDelPrefix(`dash:${req.user.id}`),
+      cacheDelPrefix(`counts:${req.user.id}`),
+      cacheDelPrefix(`exp_cnt:${req.user.id}`),
+      cacheDelPrefix(`inc_cnt:${req.user.id}`),
+    ]);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -134,14 +143,19 @@ async function runNow(req, res) {
       ...result,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
 async function runDue(req, res) {
   try {
     const executed = await recurringDb.processDueRecurringRules(req.user.id);
-    await cacheDelPrefix(`dash:${req.user.id}`);
+    await Promise.all([
+      cacheDelPrefix(`dash:${req.user.id}`),
+      cacheDelPrefix(`counts:${req.user.id}`),
+      cacheDelPrefix(`exp_cnt:${req.user.id}`),
+      cacheDelPrefix(`inc_cnt:${req.user.id}`),
+    ]);
     return res.json({
       message:
         executed.length > 0
@@ -151,7 +165,7 @@ async function runDue(req, res) {
       executed,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

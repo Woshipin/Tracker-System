@@ -5,7 +5,8 @@
 const pool = require('../../config/db');
 const friendsDb = require('../db/friends.db');
 const { toFriendRecordDto } = require('../model/friends.model');
-const { isValidUuid } = require('../../middleware/security');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
+const { cacheDelPrefix } = require('../../config/cache');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 
 // 1. 分页查询好友记录
@@ -26,7 +27,7 @@ async function listFriends(req, res) {
       pagination: result.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -78,12 +79,13 @@ async function createFriend(req, res) {
       details: `Added friend record (${created.category}, ${created.status}) on ${created.record_date} ${created.record_time}.`,
     });
 
+    await cacheDelPrefix(`counts:${req.user.id}`);
     return res.status(201).json({
       message: 'Friend Record Added Successfully.',
       friend: toFriendRecordDto(created),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -144,7 +146,7 @@ async function updateFriend(req, res) {
       friend: toFriendRecordDto(updated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -156,6 +158,7 @@ async function removeFriend(req, res) {
       return res.status(404).json({ error: 'Friend Record Not Found.' });
     }
     await friendsDb.deleteFriendRecord(req.params.id, req.user.id);
+    await cacheDelPrefix(`counts:${req.user.id}`);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -169,7 +172,7 @@ async function removeFriend(req, res) {
 
     return res.json({ message: 'Friend Record Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

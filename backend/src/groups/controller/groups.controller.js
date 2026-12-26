@@ -4,13 +4,15 @@
 
 const groupsDb = require('../db/groups.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { cacheDelPrefix } = require('../../config/cache');
+const { sendSafeError } = require('../../middleware/security');
 
 async function list(req, res) {
   try {
     const groups = await groupsDb.listGroups(req.user.id);
     return res.json({ groups });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -20,13 +22,14 @@ async function getOne(req, res) {
     if (!group) return res.status(404).json({ error: 'Trip Group Not Found.' });
     return res.json({ group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
 async function create(req, res) {
   try {
     const group = await groupsDb.createGroup(req.user.id, req.user.fullName, req.validatedBody || req.body);
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -38,7 +41,7 @@ async function create(req, res) {
     });
     return res.status(201).json({ message: 'Trip Group Created Successfully.', group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -48,7 +51,7 @@ async function update(req, res) {
     if (!group) return res.status(404).json({ error: 'Trip Group Not Found.' });
     return res.json({ message: 'Trip Group Updated Successfully.', group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -56,6 +59,7 @@ async function remove(req, res) {
   try {
     const ok = await groupsDb.deleteGroup(req.params.id, req.user.id);
     if (!ok) return res.status(404).json({ error: 'Trip Group Not Found.' });
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -67,7 +71,7 @@ async function remove(req, res) {
     });
     return res.json({ message: 'Trip Group Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -84,7 +88,7 @@ async function addMember(req, res) {
     const group = await groupsDb.getGroupById(req.params.id, req.user.id);
     return res.status(201).json({ message: 'Member Added To Group.', member, group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -95,7 +99,7 @@ async function removeMember(req, res) {
     const group = await groupsDb.getGroupById(req.params.id, req.user.id);
     return res.json({ message: 'Member Removed From Group.', group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -115,7 +119,7 @@ async function addExpense(req, res) {
     });
     return res.status(201).json({ message: 'Shared Expense Added & Debts Simplified.', expense: exp, group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -126,7 +130,7 @@ async function removeExpense(req, res) {
     const group = await groupsDb.getGroupById(req.params.id, req.user.id);
     return res.json({ message: 'Shared Expense Deleted.', group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -146,7 +150,7 @@ async function settle(req, res) {
     });
     return res.status(201).json({ message: 'Settlement Recorded & Balances Updated.', settlement: st, group });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

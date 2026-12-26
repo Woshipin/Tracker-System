@@ -7,6 +7,8 @@ const { toNotificationDto } = require('../model/notifications.model');
 const { listOverdueSplitsForUser } = require('../../splits/db/splits.db');
 const { toSplitDto } = require('../../splits/model/splits.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { cacheDelPrefix } = require('../../config/cache');
+const { sendSafeError } = require('../../middleware/security');
 
 // 1. 获取通知列表及超过 7 天未付款的好友分账警示
 async function getMyNotifications(req, res) {
@@ -31,7 +33,7 @@ async function getMyNotifications(req, res) {
       pagination: notifRes.pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -51,9 +53,10 @@ async function markRead(req, res) {
       target: `Notification ${updated.title}`,
       details: 'Marked notification as read.',
     });
+    await cacheDelPrefix(`counts:${req.user.id}`);
     return res.json({ message: 'Notification Marked As Read.', notification: toNotificationDto(updated) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -61,6 +64,7 @@ async function markRead(req, res) {
 async function markAllRead(req, res) {
   try {
     await notifDb.markAllNotificationsRead(req.user.id);
+    await cacheDelPrefix(`counts:${req.user.id}`);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -72,7 +76,7 @@ async function markAllRead(req, res) {
     });
     return res.json({ message: 'All Notifications Marked As Read.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 

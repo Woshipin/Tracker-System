@@ -1,11 +1,17 @@
 /**
- * 文件说明：套餐与 AI 额度模块控制器（方案 B：支持无限自定义套餐 CRUD + 套餐级 Workspace 页面权限勾选并写入审计日志）
+ * 文件说明：套餐与 AI 额度模块控制器（方案 B：支持无限自定义套餐 CRUD + 套餐级 Workspace 页面权限勾选、保护内置 Free 兜底套餐并同步失效权益缓存）
  */
 
 const plansDb = require('../db/plans.db');
 const { toPlanDto } = require('../model/plans.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
-const { WORKSPACE_PAGES, sanitizeAllowedPages } = require('../../services/entitlements.service');
+const { cacheDelPrefix } = require('../../config/cache');
+const {
+  WORKSPACE_PAGES,
+  sanitizeAllowedPages,
+  invalidateEntitlementsCache,
+} = require('../../services/entitlements.service');
+const { sendSafeError } = require('../../middleware/security');
 
 const VALID_MAPPED_ROLES = new Set(['custom', 'normal_user', 'premium_user', 'luxury_user']);
 
@@ -21,7 +27,7 @@ async function getPlans(req, res) {
       workspacePages: WORKSPACE_PAGES,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Plans.');
   }
 }
 
@@ -81,6 +87,9 @@ async function createNewPlan(req, res) {
             .filter(Boolean),
     });
 
+    await invalidateEntitlementsCache();
+    await cacheDelPrefix('counts:');
+
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -96,7 +105,7 @@ async function createNewPlan(req, res) {
       plan: toPlanDto(created),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Create Plan.');
   }
 }
 
@@ -151,6 +160,7 @@ async function updatePlanSettings(req, res) {
       return res.status(404).json({ error: 'Plan Not Found.' });
     }
 
+    await invalidateEntitlementsCache();
     const dto = toPlanDto(updated);
 
     await insertAuditLog({
@@ -168,7 +178,7 @@ async function updatePlanSettings(req, res) {
       plan: dto,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update Plan.');
   }
 }
 
@@ -195,6 +205,7 @@ async function togglePlanPageAccess(req, res) {
     }
 
     const updated = await plansDb.updatePlanAllowedPages(id, Array.from(currentPages));
+    await invalidateEntitlementsCache();
     const dto = toPlanDto(updated);
 
     await insertAuditLog({
@@ -212,18 +223,25 @@ async function togglePlanPageAccess(req, res) {
       plan: dto,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Toggle Plan Page Access.');
   }
 }
 
-// 4. 删除套餐
+// 4. 删除套餐（保护系统兜底内置 Free Plan 不可误删，自定义套餐可随时删除）
 async function deletePlanById(req, res) {
   try {
     const existing = await plansDb.findPlanById(req.params.id);
     if (!existing) {
       return res.status(404).json({ error: 'Plan Not Found.' });
     }
+    if (String(existing.slug || '').toLowerCase() === 'free') {
+      return res.status(400).json({
+        error: 'Built-In Free Plan Is The Default Fallback Tier And Cannot Be Deleted. You May Edit Its Settings Instead.',
+      });
+    }
     await plansDb.deletePlan(req.params.id);
+    await invalidateEntitlementsCache();
+    await cacheDelPrefix('counts:');
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -237,7 +255,7 @@ async function deletePlanById(req, res) {
 
     return res.json({ message: `${existing.name} Deleted Successfully.` });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Delete Plan.');
   }
 }
 
