@@ -47,18 +47,22 @@ async function runAuthMigration() {
       'ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
     );
 
-    // 3. 密码重置验证码表
+    // 3. 密码重置验证码表（含 failed_attempts 暴力破解锁定计数）
     await client.query(`
       CREATE TABLE IF NOT EXISTS password_resets (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         email VARCHAR(180) NOT NULL,
         reset_code_hash VARCHAR(255) NOT NULL,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
         expires_at TIMESTAMPTZ NOT NULL,
         used BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
+    await client.query(
+      'ALTER TABLE password_resets ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0;'
+    );
 
     // 4. AI 使用量记录表（按月统计）
     await client.query(`

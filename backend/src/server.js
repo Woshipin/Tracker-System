@@ -1,6 +1,6 @@
 /**
  * 文件说明：Tracker System App Express 后端主入口
- * 挂载全部业务与高价值新模块路由（含多币种 FX、月度预算预警、周期账单、群组多人群账、LHDN 税务报表导出）、分布式限流与 BullMQ 异步任务队列。
+ * 挂载全部业务与高价值新模块路由、分布式安全限流、BullMQ 异步任务队列、安全异常脱敏与优雅停机机制。
  */
 
 require('dotenv').config();
@@ -11,7 +11,7 @@ const pool = require('./config/db');
 const { getCacheStatus } = require('./config/cache');
 const { listAuditPartitions } = require('./config/partitioning');
 const { securityHeaders, createRateLimiter } = require('./middleware/security');
-const { initQueue, registerJobHandler, enqueueJob, getQueueStatus } = require('./services/queue.service');
+const { initQueue, registerJobHandler, enqueueJob, closeQueue, getQueueStatus } = require('./services/queue.service');
 const { processDueRenewals } = require('./subscriptions/controller/subscriptions.controller');
 const { evaluateBudgetPaceAlerts } = require('./budgets/db/budgets.db');
 const { processDueRecurringRules } = require('./recurring/db/recurring.db');
@@ -30,7 +30,6 @@ const splitsRoutes = require('./splits/route/splits.route');
 const notificationsRoutes = require('./notifications/route/notifications.route');
 const dashboardRoutes = require('./dashboard/route/dashboard.route');
 const auditRoutes = require('./audit/route/audit.route');
-// 高价值新模块路由
 const fxRoutes = require('./fx/route/fx.route');
 const budgetsRoutes = require('./budgets/route/budgets.route');
 const recurringRoutes = require('./recurring/route/recurring.route');
@@ -65,7 +64,9 @@ app.use(
       if (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL) {
         return callback(null, true);
       }
-      return callback(new Error('CORS Origin Not Allowed'));
+      const corsErr = new Error('CORS Origin Not Allowed.');
+      corsErr.statusCode = 403;
+      return callback(corsErr);
     },
     credentials: true,
   })
@@ -73,16 +74,18 @@ app.use(
 app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
 
-// 4. 分级分布式限流防护（优先 Redis，本地自动回退内存，支持 10,000+ 正常并发用户）
+// 4. 分级分布式限流防护（优先 Redis，本地自动回退内存）
 const globalLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 600, keyPrefix: 'tracker-api' });
-const authLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, keyPrefix: 'tracker-auth' });
+const authLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, keyPrefix: 'tracker-auth' });
+const publicPayLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, keyPrefix: 'tracker-public-pay' });
 app.use('/api', globalLimiter);
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
+app.use('/api/splits/public', publicPayLimiter);
 
-// 5. 生产级健康检查接口（包含 PostgreSQL 连接池、声明式分区数、缓存与队列状态）
+// 5. 生产级健康检查接口（脱敏异常处理，不暴露内部连接串或 SQL 错误细节）
 app.get('/api/health', async (req, res) => {
   try {
     const [result, partitions] = await Promise.all([
@@ -100,7 +103,8 @@ app.get('/api/health', async (req, res) => {
       auditPartitionsCount: partitions.length,
     });
   } catch (err) {
-    res.status(500).json({ status: 'error', error: err.message });
+    console.error('[HealthCheck Error]', err.message);
+    res.status(503).json({ status: 'degraded', error: 'Database Temporarily Unavailable.' });
   }
 });
 
@@ -117,42 +121,77 @@ app.use('/api/splits', splitsRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/audit-logs', auditRoutes);
-// 新增高价值功能路由
 app.use('/api/fx', fxRoutes);
 app.use('/api/budgets', budgetsRoutes);
 app.use('/api/recurring', recurringRoutes);
 app.use('/api/groups', groupsRoutes);
 app.use('/api/reports', reportsRoutes);
 
-// 7. 上传与全局异常处理
+// 7. 上传、JSON 解析与全局安全异常处理（区分 4xx 客户端错误与 500 服务端错误，防止内部堆栈外泄）
 app.use((err, req, res, next) => {
-  if (err) {
-    const status = err.statusCode || (err.code === 'LIMIT_FILE_SIZE' ? 400 : 400);
-    return res.status(status).json({ error: err.message || 'Unexpected Server Error.' });
+  if (!err) return next();
+
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({ error: 'Uploaded File Exceeds Maximum Allowed Size (8 MB).' });
   }
-  return next();
+  if (err.name === 'MulterError' || err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({ error: err.message || 'Malformed Request Payload.' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request Payload Too Large (Max 5 MB).' });
+  }
+
+  const status = Number(err.statusCode) || 500;
+  if (status >= 400 && status < 500) {
+    return res.status(status).json({ error: err.message || 'Request Rejected.' });
+  }
+
+  console.error('[Unhandled Express Error]', err.message || err);
+  return res.status(500).json({ error: 'Internal Server Error. Please Try Again Later.' });
 });
 
 app.use((req, res) => {
   res.status(404).json({ error: `Endpoint Not Found: ${req.method} ${req.originalUrl}` });
 });
 
-// 8. 启动服务与后台调度任务（订阅自动续费、周期账单自动入账、免费汇率刷新）
+// 8. 启动服务、后台定时任务与优雅停机（SIGINT / SIGTERM 完整回收连接池）
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const httpServer = app.listen(PORT, () => {
     console.log(`Tracker System App Backend running at http://localhost:${PORT}`);
   });
 
   const renewIntervalMs = Number(process.env.AUTO_RENEW_INTERVAL_MS) || 6 * 60 * 60 * 1000;
+  let schedulerTimer = null;
   if (typeof processDueRenewals === 'function') {
-    setInterval(() => {
+    schedulerTimer = setInterval(() => {
       processDueRenewals().catch((err) => {
         console.error('Auto-renewal scheduler error:', err.message);
       });
       enqueueJob('run_due_recurring_bills', {}).catch(() => {});
       enqueueJob('refresh_fx_rates', {}).catch(() => {});
-    }, renewIntervalMs).unref();
+    }, renewIntervalMs);
+    schedulerTimer.unref();
   }
+
+  let shuttingDown = false;
+  const gracefulShutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\nReceived ${signal}. Draining HTTP server, queue workers, and PostgreSQL pool...`);
+    if (schedulerTimer) clearInterval(schedulerTimer);
+    httpServer.close(async () => {
+      await closeQueue();
+      await pool.end().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Unhandled Promise Rejection]', reason instanceof Error ? reason.message : reason);
+  });
 }
 
 module.exports = app;

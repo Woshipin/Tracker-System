@@ -1,13 +1,17 @@
 /**
- * File: Database Creation Bootstrap Script
- * Creates tracker_system_db if it does not already exist in PostgreSQL.
+ * 文件说明：PostgreSQL 数据库自动创建引导脚本（若 tracker_system_db 不存在则安全初始化）
  */
 
 const { Client } = require('pg');
 require('dotenv').config();
 
+// 1. 校验数据库名称合法性并自动创建目标数据库
 async function ensureDatabase() {
-  const dbName = process.env.DB_NAME || 'tracker_system_db';
+  const dbName = String(process.env.DB_NAME || 'tracker_system_db').trim();
+  if (!/^[a-zA-Z0-9_]{1,63}$/.test(dbName)) {
+    throw new Error(`Invalid DB_NAME "${dbName}". Only letters, numbers, and underscores are allowed.`);
+  }
+
   const client = new Client({
     host: process.env.DB_HOST || 'localhost',
     port: Number(process.env.DB_PORT) || 5432,

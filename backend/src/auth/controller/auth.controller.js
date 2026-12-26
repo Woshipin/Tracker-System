@@ -1,5 +1,5 @@
 /**
- * 文件说明：认证模块控制器（JWT Access + Refresh Token、1 小时无操作自动登出、个人资料更新与全动作审计日志）
+ * 文件说明：认证模块控制器（JWT Access + Refresh Token、1 小时无操作自动登出、防枚举/防爆破密码重置、个人资料更新与全动作审计日志）
  */
 
 const crypto = require('crypto');
@@ -11,11 +11,15 @@ const { sanitizeUser, normalizeUsername } = require('../model/auth.model');
 const { getUserAiQuotaStatus } = require('../../services/gemini.service');
 const { resolveUserPagePermissions } = require('../../services/entitlements.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
-const { SESSION_IDLE_TIMEOUT_MS } = require('../../middleware/protect');
+const { ACCESS_SECRET, SESSION_IDLE_TIMEOUT_MS, invalidateAuthCache } = require('../../middleware/protect');
+const { sendSafeError } = require('../../middleware/security');
 
-// 1. JWT 密钥与有效期配置
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'tracker_system_access_secret_key_local_dev';
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'tracker_system_refresh_secret_key_local_dev';
+// 1. JWT 密钥与有效期配置（生产环境强制强密钥校验）
+const rawRefreshSecret = (process.env.JWT_REFRESH_SECRET || '').trim();
+if (process.env.NODE_ENV === 'production' && rawRefreshSecret.length < 32) {
+  throw new Error('SECURITY ERROR: JWT_REFRESH_SECRET must be set to at least 32 characters in production.');
+}
+const REFRESH_SECRET = rawRefreshSecret || 'tracker_system_refresh_secret_key_local_dev';
 const ACCESS_EXPIRES = process.env.JWT_ACCESS_EXPIRES_IN || '30m';
 const REFRESH_EXPIRES = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
 
@@ -104,7 +108,7 @@ async function buildAuthPayload(userRow) {
   };
 }
 
-// 1b. 强密码校验工具（至少 8 位，需含大写、小写、数字及特殊字符）
+// 3b. 强密码校验工具（至少 8 位，需含大写、小写、数字及特殊字符，供注册/改密/后台建号统一复用）
 function validateStrongPassword(password) {
   const pw = String(password || '');
   if (pw.length < 8) {
@@ -192,7 +196,7 @@ async function register(req, res) {
       ...payload,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Register Account.');
   }
 }
 
@@ -238,7 +242,7 @@ async function login(req, res) {
       ...payload,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Sign In.');
   }
 }
 
@@ -255,10 +259,10 @@ async function refresh(req, res) {
       return res.status(401).json({ error: 'Refresh Token Is Invalid Or Revoked.' });
     }
 
-    // 检查是否已超过 1 小时没有任何操作
     const idleMs = Date.now() - new Date(stored.last_activity_at).getTime();
     if (idleMs > SESSION_IDLE_TIMEOUT_MS) {
       await authDb.revokeRefreshTokenById(stored.id);
+      await invalidateAuthCache(decoded.sub, stored.id);
       res.clearCookie('refreshToken');
       return res.status(401).json({
         error: 'Auto Logged Out After 1 Hour Of Inactivity. Please Sign In Again.',
@@ -271,8 +275,8 @@ async function refresh(req, res) {
       return res.status(401).json({ error: 'User Account Is Unavailable.' });
     }
 
-    // 活跃用户自动续期活跃时间并签发新的 Access Token
     await authDb.touchRefreshTokenActivity(stored.id);
+    await invalidateAuthCache(null, stored.id);
     const accessToken = signAccessToken(userRow, stored.id);
 
     await insertAuditLog({
@@ -287,12 +291,12 @@ async function refresh(req, res) {
 
     const payload = await buildAuthPayload(userRow);
     return res.json({ accessToken, ...payload });
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: 'Session Expired. Please Sign In Again.' });
   }
 }
 
-// 7. 用户主动登出（注销 Refresh Token 并写审计日志）
+// 7. 用户主动登出（注销 Refresh Token、清理会话缓存并写审计日志）
 async function logout(req, res) {
   try {
     if (req.user?.id) {
@@ -301,6 +305,8 @@ async function logout(req, res) {
       } else {
         await authDb.revokeRefreshTokensByUser(req.user.id);
       }
+      await invalidateAuthCache(req.user.id, req.sessionId);
+
       await insertAuditLog({
         actorUserId: req.user.id,
         actor: `${req.user.fullName} (${req.user.email})`,
@@ -314,7 +320,7 @@ async function logout(req, res) {
     res.clearCookie('refreshToken');
     return res.json({ message: 'Signed Out Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Sign Out.');
   }
 }
 
@@ -323,10 +329,11 @@ async function heartbeat(req, res) {
   try {
     if (req.sessionId) {
       await authDb.touchRefreshTokenActivity(req.sessionId);
+      await invalidateAuthCache(null, req.sessionId);
     }
     return res.json({ ok: true, serverTime: new Date().toISOString() });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Heartbeat Failed.');
   }
 }
 
@@ -340,11 +347,11 @@ async function getMe(req, res) {
     const payload = await buildAuthPayload(userRow);
     return res.json(payload);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Profile.');
   }
 }
 
-// 10. 更新个人资料（支持修改姓名、用户名、邮箱、手机号、货币）
+// 10. 更新个人资料（支持修改姓名、用户名、邮箱、手机号、货币，同步刷新鉴权缓存）
 async function updateProfile(req, res) {
   try {
     const { fullName, username, email, phone, duitnowId, currency } = req.body || {};
@@ -382,6 +389,7 @@ async function updateProfile(req, res) {
       duitnowId: duitnowId !== undefined ? String(duitnowId).trim() : undefined,
       currency: currency ? String(currency).toUpperCase() : null,
     });
+    await invalidateAuthCache(updated.id);
 
     await insertAuditLog({
       actorUserId: updated.id,
@@ -396,11 +404,11 @@ async function updateProfile(req, res) {
     const payload = await buildAuthPayload(updated);
     return res.json({ message: 'Profile Updated Successfully.', ...payload });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update Profile.');
   }
 }
 
-// 11. 修改当前用户密码
+// 11. 修改当前用户密码（同步吊销其他设备上的旧 Refresh 会话，保留当前会话）
 async function changePassword(req, res) {
   try {
     const { currentPassword, newPassword } = req.body || {};
@@ -418,6 +426,8 @@ async function changePassword(req, res) {
     }
     const hash = await bcrypt.hash(newPassword, 10);
     await authDb.updateUserPassword(req.user.id, hash);
+    await authDb.revokeOtherRefreshTokensByUser(req.user.id, req.sessionId || null);
+    await invalidateAuthCache(req.user.id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -426,28 +436,31 @@ async function changePassword(req, res) {
       module: 'Profile',
       action: 'Change Password',
       target: `User ${req.user.email}`,
-      details: 'User changed account password successfully.',
+      details: 'User changed account password and revoked other active device sessions.',
     });
 
     return res.json({ message: 'Password Updated Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Change Password.');
   }
 }
 
-// 12. 忘记密码（生成 6 位验证码）
+// 12. 忘记密码（使用加密安全随机数 CSPRNG 生成 6 位验证码，统一返回 200 防账号枚举，生产环境绝不回传明文码）
 async function forgotPassword(req, res) {
   try {
-    const { email } = req.body || {};
-    if (!email) {
-      return res.status(400).json({ error: 'Please Enter Your Registered Email Address.' });
-    }
-    const userRow = await authDb.findUserByEmail(email);
-    if (!userRow) {
-      return res.status(404).json({ error: 'No Account Found With That Email Address.' });
+    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please Enter A Valid Email Address.' });
     }
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const genericMessage =
+      'If An Account Exists For That Email, A 6-Digit Verification Code Has Been Generated.';
+    const userRow = await authDb.findUserByEmail(cleanEmail);
+    if (!userRow) {
+      return res.json({ message: genericMessage });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = await bcrypt.hash(code, 10);
     await authDb.createPasswordReset({
       userId: userRow.id,
@@ -463,19 +476,20 @@ async function forgotPassword(req, res) {
       module: 'Authentication',
       action: 'Forgot Password',
       target: `User ${userRow.email}`,
-      details: 'Requested 6-digit password reset verification code.',
+      details: 'Requested 6-digit CSPRNG password reset verification code.',
     });
 
-    return res.json({
-      message: 'Verification Code Generated. Enter The 6-Digit Code Below To Reset Your Password.',
-      devVerificationCode: code,
-    });
+    const responsePayload = { message: genericMessage };
+    if (process.env.NODE_ENV !== 'production') {
+      responsePayload.devVerificationCode = code;
+    }
+    return res.json(responsePayload);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Process Password Reset Request.');
   }
 }
 
-// 13. 验证 6 位码并重置密码
+// 13. 验证 6 位码并重置密码（连续输错 5 次立即锁定作废该验证码，防暴力撞码）
 async function resetPassword(req, res) {
   try {
     const { email, code, newPassword } = req.body || {};
@@ -487,13 +501,19 @@ async function resetPassword(req, res) {
       return res.status(400).json({ error: pwError });
     }
 
-    const resetRow = await authDb.findLatestPasswordReset(email);
+    const resetRow = await authDb.findLatestPasswordReset(String(email).trim());
     if (!resetRow) {
-      return res.status(400).json({ error: 'Verification Code Is Invalid Or Expired.' });
+      return res.status(400).json({ error: 'Verification Code Is Invalid, Locked, Or Expired.' });
     }
 
     const matches = await bcrypt.compare(String(code).trim(), resetRow.reset_code_hash);
     if (!matches) {
+      const attemptInfo = await authDb.incrementPasswordResetAttempts(resetRow.id, 5);
+      if (attemptInfo?.used) {
+        return res.status(400).json({
+          error: 'Too Many Invalid Verification Attempts. Please Request A New Code.',
+        });
+      }
       return res.status(400).json({ error: 'Verification Code Does Not Match.' });
     }
 
@@ -501,6 +521,7 @@ async function resetPassword(req, res) {
     await authDb.updateUserPassword(resetRow.user_id, hash);
     await authDb.markPasswordResetUsed(resetRow.id);
     await authDb.revokeRefreshTokensByUser(resetRow.user_id);
+    await invalidateAuthCache(resetRow.user_id);
 
     await insertAuditLog({
       actorUserId: resetRow.user_id,
@@ -509,16 +530,17 @@ async function resetPassword(req, res) {
       module: 'Authentication',
       action: 'Reset Password',
       target: `User ${resetRow.email}`,
-      details: 'Password reset completed and existing refresh sessions revoked.',
+      details: 'Password reset completed and all existing refresh sessions revoked.',
     });
 
     return res.json({ message: 'Password Reset Successfully. Please Sign In With Your New Password.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Reset Password.');
   }
 }
 
 module.exports = {
+  validateStrongPassword,
   register,
   login,
   refresh,

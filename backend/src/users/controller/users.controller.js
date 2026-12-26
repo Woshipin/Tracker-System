@@ -1,20 +1,25 @@
 /**
- * 文件说明：用户管理模块控制器（支持后台 Add、Edit、View、Delete 与分页筛选，全部记录审计日志）
+ * 文件说明：用户管理模块控制器（支持后台 Add、Edit、View、Delete、防空查询目录枚举、统一强密码校验与审计日志）
  */
 
 const bcrypt = require('bcryptjs');
 const usersDb = require('../db/users.db');
 const authDb = require('../../auth/db/auth.db');
+const { validateStrongPassword } = require('../../auth/controller/auth.controller');
 const { findPlanById } = require('../../plans/db/plans.db');
-const { isValidUuid } = require('../../middleware/security');
+const { invalidateAuthCache } = require('../../middleware/protect');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
 const { normalizeUsername } = require('../../auth/model/auth.model');
 const { VALID_ROLES, toAdminUserDto } = require('../model/users.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 
-// 1. 搜索好友账号（用于分账选人）
+// 1. 搜索好友账号（至少输入 2 个字符才检索，防止空参数全表枚举用户邮箱）
 async function searchFriendAccounts(req, res) {
   try {
     const q = String(req.query.q || '').trim();
+    if (q.length < 2) {
+      return res.json({ friends: [] });
+    }
     const rows = await usersDb.searchFriends(q, req.user.id);
     return res.json({
       friends: rows.map((r) => ({
@@ -25,7 +30,7 @@ async function searchFriendAccounts(req, res) {
       })),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Search Friend Accounts.');
   }
 }
 
@@ -44,11 +49,11 @@ async function listUsers(req, res) {
       pagination,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Load Users.');
   }
 }
 
-// 3. 管理员新增用户（Add）
+// 3. 管理员新增用户（Add，强制与注册一致的强密码策略）
 async function createUser(req, res) {
   try {
     const {
@@ -69,8 +74,9 @@ async function createUser(req, res) {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
       return res.status(400).json({ error: 'A Valid Email Address Is Required.' });
     }
-    if (!password || String(password).length < 8) {
-      return res.status(400).json({ error: 'Password Must Be At Least 8 Characters.' });
+    const pwError = validateStrongPassword(password);
+    if (pwError) {
+      return res.status(400).json({ error: pwError });
     }
     if (!VALID_ROLES.includes(role)) {
       return res.status(400).json({ error: 'Invalid Role Specified.' });
@@ -105,7 +111,6 @@ async function createUser(req, res) {
       status,
     });
 
-    // 方案 B：若管理员新建用户时指定了任意套餐，则同步写入 active subscription
     if (assignedPlanId && isValidUuid(assignedPlanId)) {
       const plan = await findPlanById(assignedPlanId);
       if (plan) {
@@ -130,11 +135,11 @@ async function createUser(req, res) {
       user: toAdminUserDto(hydrated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Create User.');
   }
 }
 
-// 4. 管理员更新用户（Edit）
+// 4. 管理员更新用户（Edit，修改角色/封禁状态/套餐后立即失效该用户缓存）
 async function updateUser(req, res) {
   try {
     const { id } = req.params;
@@ -175,7 +180,6 @@ async function updateUser(req, res) {
       currency: currency ? String(currency).toUpperCase() : undefined,
     });
 
-    // 方案 B：若管理员在编辑用户时更换了套餐，支持直接切换至任意自定义套餐
     if (assignedPlanId !== undefined && assignedPlanId !== null && String(assignedPlanId).trim() !== '') {
       if (!isValidUuid(assignedPlanId)) {
         return res.status(400).json({ error: 'Invalid Assigned Plan ID.' });
@@ -189,6 +193,11 @@ async function updateUser(req, res) {
         await usersDb.assignPlanToUserAdmin(id, plan);
       }
     }
+
+    if (status && String(status).toLowerCase() !== 'active') {
+      await authDb.revokeRefreshTokensByUser(id);
+    }
+    await invalidateAuthCache(id);
 
     const hydrated = (await usersDb.findUserAdminById(id)) || updated;
 
@@ -207,7 +216,7 @@ async function updateUser(req, res) {
       user: toAdminUserDto(hydrated),
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Update User.');
   }
 }
 
@@ -223,6 +232,7 @@ async function deleteUser(req, res) {
       return res.status(404).json({ error: 'User Not Found.' });
     }
     await usersDb.deleteUserById(id);
+    await invalidateAuthCache(id);
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -236,7 +246,7 @@ async function deleteUser(req, res) {
 
     return res.json({ message: 'User Account Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed To Delete User.');
   }
 }
 

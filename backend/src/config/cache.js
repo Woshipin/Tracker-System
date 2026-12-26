@@ -1,11 +1,12 @@
 /**
- * 文件说明：分布式缓存与限流存储（优先连接免费 Redis / Upstash Redis，本地未启动 Redis 时自动降级为有界 LRU 内存缓存）
+ * 文件说明：分布式缓存、单飞防击穿（Single-Flight）与限流存储
+ * 优先连接免费 Redis / Upstash Redis，本地未启动 Redis 时自动降级为有界 LRU 内存缓存（支持 10,000+ 并发请求合并）。
  */
 
 const Redis = require('ioredis');
 
 const REDIS_URL = (process.env.REDIS_URL || '').trim();
-const MAX_LOCAL_ENTRIES = 5000;
+const MAX_LOCAL_ENTRIES = 8000;
 
 let redisClient = null;
 let redisReady = false;
@@ -35,9 +36,10 @@ if (REDIS_URL) {
   }
 }
 
-// 2. 本地有界内存缓存（当未部署 Redis 时提供毫秒级热点缓存与滑动窗口限流）
+// 2. 本地有界内存缓存与并发单飞（Single-Flight）合并表
 const localCache = new Map();
 const localRateBuckets = new Map();
+const inFlightLoads = new Map();
 
 function pruneLocalCache() {
   const now = Date.now();
@@ -82,9 +84,9 @@ async function cacheGet(key) {
   return hit.value;
 }
 
-// 4. 写入 JSON 缓存（默认 TTL 60 秒）
+// 4. 写入 JSON 缓存（支持短至 2 秒的高频会话/权限缓存）
 async function cacheSet(key, value, ttlSeconds = 60) {
-  const safeTtl = Math.max(5, Number(ttlSeconds) || 60);
+  const safeTtl = Math.max(2, Number(ttlSeconds) || 60);
   if (redisClient && redisReady) {
     try {
       await redisClient.set(key, JSON.stringify(value), 'EX', safeTtl);
@@ -93,12 +95,24 @@ async function cacheSet(key, value, ttlSeconds = 60) {
       // 回落至本地缓存
     }
   }
-  pruneLocalCache();
+  if (localCache.size >= MAX_LOCAL_ENTRIES) pruneLocalCache();
   localCache.set(key, { value, expiresAt: Date.now() + safeTtl * 1000 });
   return true;
 }
 
-// 5. 按前缀批量清理缓存（数据变更后立即失效热点统计）
+// 5. 删除单个缓存键
+async function cacheDel(key) {
+  localCache.delete(key);
+  if (redisClient && redisReady) {
+    try {
+      await redisClient.del(key);
+    } catch {
+      // 忽略清理异常
+    }
+  }
+}
+
+// 6. 按前缀批量清理缓存（数据变更后立即失效热点统计、权限或会话缓存）
 async function cacheDelPrefix(prefix) {
   for (const k of localCache.keys()) {
     if (k.startsWith(prefix)) localCache.delete(k);
@@ -113,7 +127,32 @@ async function cacheDelPrefix(prefix) {
   }
 }
 
-// 6. 分布式固定/滑动窗口计数（供安全限流中间件调用）
+// 7. 单飞防击穿读取（10,000+ 并发同时命中冷键时仅触发 1 次数据库查询，其余请求共享同一个 Promise）
+async function cacheGetOrLoad(key, ttlSeconds, loaderFn) {
+  const cached = await cacheGet(key);
+  if (cached !== null) return cached;
+
+  if (inFlightLoads.has(key)) {
+    return inFlightLoads.get(key);
+  }
+
+  const loadPromise = (async () => {
+    try {
+      const fresh = await loaderFn();
+      if (fresh !== undefined && fresh !== null) {
+        await cacheSet(key, fresh, ttlSeconds);
+      }
+      return fresh;
+    } finally {
+      inFlightLoads.delete(key);
+    }
+  })();
+
+  inFlightLoads.set(key, loadPromise);
+  return loadPromise;
+}
+
+// 8. 分布式固定窗口计数（供安全限流中间件调用）
 async function incrementRateCounter(key, windowMs) {
   const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
   if (redisClient && redisReady) {
@@ -150,13 +189,16 @@ function getCacheStatus() {
     redisConfigured: Boolean(REDIS_URL),
     redisReady,
     localKeys: localCache.size,
+    inFlightLoads: inFlightLoads.size,
   };
 }
 
 module.exports = {
   cacheGet,
   cacheSet,
+  cacheDel,
   cacheDelPrefix,
+  cacheGetOrLoad,
   incrementRateCounter,
   getCacheStatus,
   getRedisClient: () => (redisReady ? redisClient : null),

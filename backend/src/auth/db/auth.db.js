@@ -1,5 +1,5 @@
 /**
- * 文件说明：认证模块数据库查询层（支持 UUID 用户、Refresh Token 会话与 1 小时活跃时间戳更新）
+ * 文件说明：认证模块数据库查询层（支持 UUID 用户、Refresh Token 会话管理、密码重置防爆破计数与 1 小时活跃时间戳更新）
  */
 
 const pool = require('../../config/db');
@@ -79,7 +79,7 @@ async function touchRefreshTokenActivity(id) {
   await pool.query('UPDATE refresh_tokens SET last_activity_at = NOW() WHERE id = $1', [id]);
 }
 
-// 8. 注销单条会话或该用户全部会话
+// 8. 注销单条会话、其他设备会话或该用户全部会话
 async function revokeRefreshTokenById(id) {
   await pool.query('UPDATE refresh_tokens SET revoked = TRUE WHERE id = $1', [id]);
 }
@@ -88,12 +88,23 @@ async function revokeRefreshTokensByUser(userId) {
   await pool.query('UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1', [userId]);
 }
 
-// 9. 密码重置验证码存取
+async function revokeOtherRefreshTokensByUser(userId, keepSessionId = null) {
+  if (keepSessionId) {
+    await pool.query(
+      'UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND id <> $2 AND revoked = FALSE',
+      [userId, keepSessionId]
+    );
+  } else {
+    await revokeRefreshTokensByUser(userId);
+  }
+}
+
+// 9. 密码重置验证码存取与暴力破解尝试锁定（满 5 次错误自动作废）
 async function createPasswordReset({ userId, email, resetCodeHash, expiresAt }) {
   await pool.query('UPDATE password_resets SET used = TRUE WHERE LOWER(email) = LOWER($1) AND used = FALSE', [email]);
   await pool.query(
-    `INSERT INTO password_resets (user_id, email, reset_code_hash, expires_at)
-     VALUES ($1, $2, $3, $4)`,
+    `INSERT INTO password_resets (user_id, email, reset_code_hash, failed_attempts, expires_at)
+     VALUES ($1, $2, $3, 0, $4)`,
     [userId, email.toLowerCase(), resetCodeHash, expiresAt]
   );
 }
@@ -101,10 +112,22 @@ async function createPasswordReset({ userId, email, resetCodeHash, expiresAt }) 
 async function findLatestPasswordReset(email) {
   const { rows } = await pool.query(
     `SELECT * FROM password_resets
-     WHERE LOWER(email) = LOWER($1) AND used = FALSE AND expires_at > NOW()
+     WHERE LOWER(email) = LOWER($1) AND used = FALSE AND failed_attempts < 5 AND expires_at > NOW()
      ORDER BY created_at DESC
      LIMIT 1`,
     [email]
+  );
+  return rows[0] || null;
+}
+
+async function incrementPasswordResetAttempts(id, maxAttempts = 5) {
+  const { rows } = await pool.query(
+    `UPDATE password_resets
+     SET failed_attempts = failed_attempts + 1,
+         used = CASE WHEN failed_attempts + 1 >= $2 THEN TRUE ELSE used END
+     WHERE id = $1
+     RETURNING failed_attempts, used`,
+    [id, maxAttempts]
   );
   return rows[0] || null;
 }
@@ -154,8 +177,10 @@ module.exports = {
   touchRefreshTokenActivity,
   revokeRefreshTokenById,
   revokeRefreshTokensByUser,
+  revokeOtherRefreshTokensByUser,
   createPasswordReset,
   findLatestPasswordReset,
+  incrementPasswordResetAttempts,
   markPasswordResetUsed,
   updateUserPassword,
   updateUserProfile,

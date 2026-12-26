@@ -1,6 +1,6 @@
 /**
  * 文件说明：异步任务队列服务（生产环境自动启用 Redis + BullMQ，本地未启动 Redis 时自动切换为轻量异步执行器）
- * 用于周期账单自动生成、定时刷新免费汇率、预算超速预警与后台审计异步派发。
+ * 用于周期账单自动生成、定时刷新免费汇率、预算超速预警与优雅停机回收。
  */
 
 const { Queue, Worker } = require('bullmq');
@@ -81,6 +81,19 @@ async function enqueueJob(jobName, payload = {}) {
   return { queued: true, mode: 'in_process_async' };
 }
 
+// 4. 优雅关闭 BullMQ Worker 与 Queue 连接（供进程 SIGINT/SIGTERM 停机调用）
+async function closeQueue() {
+  try {
+    if (bullWorker) await bullWorker.close();
+    if (bullQueue) await bullQueue.close();
+  } catch {
+    // 忽略关闭阶段异常
+  } finally {
+    bullWorker = null;
+    bullQueue = null;
+  }
+}
+
 function getQueueStatus() {
   return {
     mode: queueMode,
@@ -94,5 +107,6 @@ module.exports = {
   initQueue,
   registerJobHandler,
   enqueueJob,
+  closeQueue,
   getQueueStatus,
 };
