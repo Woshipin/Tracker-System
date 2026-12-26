@@ -1,3 +1,6 @@
+/**
+ * 文件说明：拟真金属质感银行卡预览组件（支持正反面切换、芯片光泽、品牌自动识别与零截断持卡人姓名显示）
+ */
 'use client';
 
 import React from 'react';
@@ -160,7 +163,7 @@ export function RealisticCreditCard({
               <div className="text-[10px] uppercase tracking-widest opacity-60">
                 Card Holder
               </div>
-              <div className="text-xs sm:text-sm font-semibold uppercase tracking-wide truncate mt-0.5">
+              <div className="text-xs sm:text-sm font-semibold uppercase tracking-wide break-words leading-snug mt-0.5">
                 {cardholderName?.trim() || 'CARDHOLDER NAME'}
               </div>
             </div>

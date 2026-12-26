@@ -59,10 +59,10 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
     <AlertContext.Provider value={{ showAlert, showSuccess, showError }}>
       {children}
 
-      {/* 全局提示条栈（亮暗双模式自适应高对比配色） */}
+      {/* 全局提示条栈（置于 56px 顶部栏下方 top-16，不遮挡右上角语言/主题/Ask AI/铃铛控件） */}
       <div
         aria-live="polite"
-        className="fixed top-4 right-4 left-4 sm:left-auto sm:w-[400px] z-[9999] flex flex-col gap-2.5 pointer-events-none"
+        className="fixed top-16 right-4 left-4 sm:left-auto sm:w-[400px] z-[9999] flex flex-col gap-2.5 pointer-events-none"
       >
         {alerts.map((item) => {
           const isSuccess = item.variant === 'success';

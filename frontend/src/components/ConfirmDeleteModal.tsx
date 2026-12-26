@@ -44,6 +44,7 @@ export function ConfirmDeleteModal({
             type="button"
             onClick={onClose}
             disabled={loading}
+            aria-label="Close Dialog"
             className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] cursor-pointer"
           >
             <X className="w-4 h-4" />

@@ -36,8 +36,8 @@ export function PasswordInput({
       />
       <button
         type="button"
-        tabIndex={-1}
         onClick={() => setVisible((v) => !v)}
+        aria-pressed={visible}
         aria-label={visible ? 'Hide Password' : 'Show Password'}
         title={visible ? 'Hide Password' : 'Show Password'}
         className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition"

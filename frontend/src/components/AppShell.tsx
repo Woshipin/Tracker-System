@@ -242,7 +242,7 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
         {/* 4. 桌面端固定全高可折叠侧边栏（右侧滚动时左侧始终完整贴合视口，不会出现留白错位） */}
         <aside
           className={`hidden md:flex shrink-0 flex-col justify-between h-full z-20 border-r border-[#E4E7EC] bg-gradient-to-b from-white via-[#FCFDFE] to-[#F4F6F9] transition-[width] duration-200 ease-out ${
-            collapsed ? 'w-[76px]' : 'w-[268px]'
+            collapsed ? 'w-[76px]' : 'md:w-[224px] lg:w-[268px]'
           }`}
         >
           {/* 顶部品牌栏 */}
@@ -459,7 +459,7 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                   {header.title}
                 </h1>
                 {header.subtitle && (
-                  <p className="hidden sm:block text-[11px] text-[#64748B] break-words">
+                  <p className="hidden lg:block text-[11px] text-[#64748B] break-words">
                     {header.subtitle}
                   </p>
                 )}
@@ -575,10 +575,32 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                     const Icon = item.icon;
                     const active = pathname === item.href;
                     const allowed = canAccessPage(item.pageKey);
+                    if (!allowed) {
+                      return (
+                        <button
+                          key={item.href}
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            showError(
+                              'Page Access Restricted',
+                              `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role. Upgrade Your Plan Or Contact Admin.`
+                            );
+                          }}
+                          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="text-left break-words">{item.label}</span>
+                          </span>
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      );
+                    }
                     return (
                       <Link
                         key={item.href}
-                        href={allowed ? item.href : '/billing'}
+                        href={item.href}
                         onClick={() => setMobileMenuOpen(false)}
                         className={`flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium ${getNavItemClasses(
                           item,

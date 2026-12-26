@@ -282,6 +282,43 @@ html.dark .sidebar-scroll::-webkit-scrollbar-thumb:hover {
     cursor: not-allowed;
     pointer-events: none;
   }
+
+  /* 5b. 宽表格右侧操作列平板/桌面端固定吸附（确保 768px~1440px 无需横向滚动即可直接点击操作按钮，且不影响 320px 手机端横向滑动） */
+  @media (min-width: 768px) {
+    .sticky-action-th {
+      position: sticky;
+      right: 0;
+      z-index: 2;
+      background-color: #F8FAFC;
+      box-shadow: -8px 0 12px -8px rgba(15, 23, 42, 0.08);
+    }
+
+    .sticky-action-td {
+      position: sticky;
+      right: 0;
+      z-index: 1;
+      background-color: #FFFFFF;
+      box-shadow: -8px 0 12px -8px rgba(15, 23, 42, 0.08);
+    }
+
+    tr:hover .sticky-action-td {
+      background-color: #F8FAFC;
+    }
+
+    html.dark .sticky-action-th {
+      background-color: #0D1526 !important;
+      box-shadow: -10px 0 14px -8px rgba(0, 0, 0, 0.55);
+    }
+
+    html.dark .sticky-action-td {
+      background-color: #111827 !important;
+      box-shadow: -10px 0 14px -8px rgba(0, 0, 0, 0.55);
+    }
+
+    html.dark tr:hover .sticky-action-td {
+      background-color: #1E293B !important;
+    }
+  }
 }
 
 /* ============================================================================

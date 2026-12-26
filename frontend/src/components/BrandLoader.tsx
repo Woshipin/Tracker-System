@@ -1,3 +1,6 @@
+/**
+ * 文件说明：3D 金属质感品牌加载动画组件（纯 CSS GPU 加速动画，零 JS 循环开销，适配全屏与内嵌模式）
+ */
 'use client';
 
 import React from 'react';

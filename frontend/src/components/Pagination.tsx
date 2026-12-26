@@ -1,3 +1,6 @@
+/**
+ * 文件说明：通用分页工具 Hook 与底部分页导航栏组件（支持百万级数据页码展示与上一页/下一页切换）
+ */
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';

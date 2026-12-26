@@ -291,7 +291,7 @@ export default function RegisterPage() {
                     setPassword(e.target.value);
                     clearErr('password');
                   }}
-                  placeholder="Min 8 Chars With Upper, Lower, Number & Symbol"
+                  placeholder="Min 8 Chars (Upper, Lower, Number, Symbol)"
                   error={Boolean(errors.password)}
                   leftIcon={<Lock className="w-4 h-4" />}
                 />

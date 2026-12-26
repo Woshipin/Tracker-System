@@ -3,7 +3,7 @@
  */
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -29,6 +29,7 @@ export function Modal({
   children,
 }: ModalProps) {
   const [mounted, setMounted] = useState(false);
+  const titleId = useId();
 
   // 1. 仅在客户端挂载 Portal
   useEffect(() => {
@@ -59,6 +60,7 @@ export function Modal({
       className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-[2px]`}
       role="dialog"
       aria-modal="true"
+      aria-labelledby={title && !hideHeader ? titleId : undefined}
       onClick={onClose}
     >
       <div
@@ -69,7 +71,7 @@ export function Modal({
           <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#E5E7EB] shrink-0">
             <div className="min-w-0">
               {title && (
-                <h3 className="font-display font-bold text-base text-[#0F172A] break-words">
+                <h3 id={titleId} className="font-display font-bold text-base text-[#0F172A] break-words">
                   {title}
                 </h3>
               )}

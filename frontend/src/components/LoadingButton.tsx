@@ -1,3 +1,6 @@
+/**
+ * 文件说明：防重复点击加载按钮组件（内置提交锁、旋转指示器与底部扫光进度条，支持 primary/secondary/danger 三种样式）
+ */
 'use client';
 
 import React, { useEffect, useRef } from 'react';
