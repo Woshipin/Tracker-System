@@ -51,7 +51,7 @@ const ESSENTIAL_PAGE_KEYS = [
 ];
 
 export default function AdminPlansPage() {
-  const { user, refreshUser, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
   const isSuperAdmin = user?.role === 'superadmin';
 
@@ -100,6 +100,10 @@ export default function AdminPlansPage() {
   // 3. 加载套餐列表及全部工作区页面目录
   const loadPlans = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_plans')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -119,7 +123,7 @@ export default function AdminPlansPage() {
         setRefreshing(false);
       }
     },
-    [debouncedSearch, statusFilter, showError, showSuccess]
+    [canAccessPage, debouncedSearch, statusFilter, showError, showSuccess]
   );
 
   useEffect(() => {

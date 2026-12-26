@@ -38,7 +38,7 @@ interface OverdueSplitItem {
 }
 
 export default function NotificationsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 通知列表、超 7 天逾期分账、分页与筛选状态
@@ -72,6 +72,10 @@ export default function NotificationsPage() {
   // 2. 分页加载最新通知与超过 1 星期未付款的好友分账
   const loadNotifications = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('notifications')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -96,7 +100,7 @@ export default function NotificationsPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, status, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, status, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {

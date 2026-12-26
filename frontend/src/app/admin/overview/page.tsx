@@ -49,7 +49,7 @@ function formatAxisCompact(val: number): string {
 }
 
 export default function AdminOverviewPage() {
-  const { refreshUser } = useAuth();
+  const { canAccessPage, refreshUser } = useAuth();
   const { showSuccess, showError } = useAlert();
   const { isDark } = useTheme();
 
@@ -91,6 +91,10 @@ export default function AdminOverviewPage() {
   // 2. 从 PostgreSQL 实时加载老板级全平台 SaaS 统计数据
   const loadData = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_overview')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -111,7 +115,7 @@ export default function AdminOverviewPage() {
         setRefreshing(false);
       }
     },
-    [year, month, startDate, endDate, page, showError, showSuccess]
+    [canAccessPage, year, month, startDate, endDate, page, showError, showSuccess]
   );
 
   useEffect(() => {

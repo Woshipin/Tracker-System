@@ -18,7 +18,7 @@ import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 
 export default function AdminUsersPage() {
-  const { user, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
   const isSuperAdmin = user?.role === 'superadmin';
 
@@ -65,6 +65,10 @@ export default function AdminUsersPage() {
   // 3. 分页加载用户列表
   const loadUsers = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_users')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -89,7 +93,7 @@ export default function AdminUsersPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, roleFilter, statusFilter, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, roleFilter, statusFilter, showError, showSuccess]
   );
 
   useEffect(() => {

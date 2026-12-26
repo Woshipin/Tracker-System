@@ -59,7 +59,7 @@ function nowTimeStr() {
 }
 
 export default function IncomePage() {
-  const { user, refreshUser, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -110,6 +110,10 @@ export default function IncomePage() {
   // 2. 分页加载收入数据
   const loadIncome = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('income')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -134,7 +138,7 @@ export default function IncomePage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, category, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, category, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {

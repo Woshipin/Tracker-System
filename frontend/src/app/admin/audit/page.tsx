@@ -22,12 +22,17 @@ const AUDIT_MODULES = [
   'Profile',
   'Expenses',
   'Income',
+  'Budgets & Alerts',
+  'Recurring Bills',
   'Friend Splits',
+  'Group Trips',
   'Friend Records',
+  'Tax & Reports',
   'Notifications',
   'Plans',
   'Subscriptions',
   'Payment Cards',
+  'SaaS Overview',
   'Users',
   'Roles',
   'AI Chat',
@@ -58,7 +63,7 @@ const AUDIT_ACTIONS = [
 ];
 
 export default function AdminAuditPage() {
-  const { user } = useAuth();
+  const { user, canAccessPage } = useAuth();
   const { showSuccess, showError } = useAlert();
   const isSuperAdmin = user?.role === 'superadmin';
 
@@ -97,6 +102,10 @@ export default function AdminAuditPage() {
   // 3. 分页查询审计日志
   const loadLogs = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_audit')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -120,7 +129,7 @@ export default function AdminAuditPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, moduleFilter, actionFilter, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, moduleFilter, actionFilter, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -271,7 +280,7 @@ export default function AdminAuditPage() {
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Module</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Action</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Target &amp; Summary</th>
-                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Action</th>
+                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap sticky-action-th">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
@@ -313,7 +322,7 @@ export default function AdminAuditPage() {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <td className="px-4 py-3 text-right whitespace-nowrap sticky-action-td">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"

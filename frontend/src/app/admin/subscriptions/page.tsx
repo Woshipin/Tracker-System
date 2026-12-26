@@ -8,12 +8,14 @@ import { Eye } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest } from '@/lib/api';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { FilterBar } from '@/components/FilterBar';
 import { PaginationBar } from '@/components/Pagination';
 import { Modal } from '@/components/Modal';
 
 export default function AdminSubscriptionsPage() {
+  const { canAccessPage } = useAuth();
   const { showSuccess, showError } = useAlert();
   const [subscriptions, setSubscriptions] = useState<any[]>([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 });
@@ -40,6 +42,10 @@ export default function AdminSubscriptionsPage() {
 
   const loadData = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_subscriptions')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -62,7 +68,7 @@ export default function AdminSubscriptionsPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, status, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, status, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {

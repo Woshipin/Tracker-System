@@ -1,3 +1,6 @@
+/**
+ * 文件说明：系统根入口分流页面（已登录跳转至 /dashboard，未登录跳转至 /login）
+ */
 'use client';
 
 import { useEffect } from 'react';

@@ -38,7 +38,7 @@ function detectBrandPreview(digits: string): string {
 }
 
 export default function MyPaymentCardsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 2. 列表与筛选状态
@@ -74,6 +74,10 @@ export default function MyPaymentCardsPage() {
   // 4. 从 PostgreSQL 查询当前用户的支付卡
   const loadCards = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('payment_cards')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -90,7 +94,7 @@ export default function MyPaymentCardsPage() {
         setRefreshing(false);
       }
     },
-    [debouncedSearch, brandFilter, showError, showSuccess]
+    [canAccessPage, debouncedSearch, brandFilter, showError, showSuccess]
   );
 
   useEffect(() => {

@@ -32,7 +32,7 @@ interface FriendRecord {
 }
 
 export default function FriendRecordsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 列表、筛选与服务端分页状态
@@ -79,6 +79,10 @@ export default function FriendRecordsPage() {
   // 3. 分页查询后端好友记录
   const loadFriends = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('friends')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -104,7 +108,7 @@ export default function FriendRecordsPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, categoryFilter, statusFilter, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, categoryFilter, statusFilter, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {

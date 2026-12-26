@@ -50,7 +50,7 @@ interface SplitRecord {
 }
 
 export default function SplitsPage() {
-  const { refreshNotificationCount } = useAuth();
+  const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 列表、逾期警示、分页和筛选状态
@@ -84,6 +84,7 @@ export default function SplitsPage() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [myExpenses, setMyExpenses] = useState<any[]>([]);
   const [friendOptions, setFriendOptions] = useState<{ id: string; label: string }[]>([]);
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
   const [selectedExpId, setSelectedExpId] = useState('');
   const [selectedFriendKey, setSelectedFriendKey] = useState('');
   const [splitMode, setSplitMode] = useState<'full' | 'items'>('full');
@@ -114,6 +115,10 @@ export default function SplitsPage() {
   // 3. 从后端分页加载分账列表与 7 天逾期列表
   const loadSplits = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('splits')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -139,7 +144,7 @@ export default function SplitsPage() {
         setRefreshing(false);
       }
     },
-    [tab, page, debouncedSearch, statusFilter, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, tab, page, debouncedSearch, statusFilter, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -158,24 +163,15 @@ export default function SplitsPage() {
     return () => window.removeEventListener('tracker:ledger-updated', onAiUpdated);
   }, [loadSplits]);
 
-  // 4. 打开新增好友分账弹窗（加载个人支出和好友列表）
-  const openAddSplit = async () => {
-    setAddErrors({});
-    setSelectedExpId('');
-    setSelectedFriendKey('');
-    setSplitMode('full');
-    setCheckedItemIds({});
-    setAddPayMethod('duitnow');
-    setAddStatus('unpaid');
-    setAddModalOpen(true);
-
+  const refreshSplitFriendChoices = async (query = '') => {
     try {
-      const [expRes, userRes, recRes] = await Promise.all([
-        apiRequest<any>('/expenses?limit=100'),
-        apiRequest<any>('/users/friends/search?q='),
+      const cleanQ = query.trim();
+      const [userRes, recRes] = await Promise.all([
+        cleanQ.length >= 2
+          ? apiRequest<any>(`/users/friends/search?q=${encodeURIComponent(cleanQ)}`)
+          : Promise.resolve({ friends: [] }),
         apiRequest<any>('/friends?limit=100'),
       ]);
-      setMyExpenses(expRes.expenses || []);
       const opts: { id: string; label: string }[] = [];
       for (const u of userRes.friends || []) {
         opts.push({ id: `user:${u.id}`, label: `${u.fullName} (${u.email}) · Registered Account` });
@@ -184,6 +180,27 @@ export default function SplitsPage() {
         opts.push({ id: `record:${r.id}`, label: `${formatLabel(r.friend_name)} (${formatLabel(r.category)}) · Friend Record` });
       }
       setFriendOptions(opts);
+    } catch {
+      // ignore
+    }
+  };
+
+  // 4. 打开新增好友分账弹窗（加载个人支出和好友列表）
+  const openAddSplit = async () => {
+    setAddErrors({});
+    setSelectedExpId('');
+    setSelectedFriendKey('');
+    setFriendSearchQuery('');
+    setSplitMode('full');
+    setCheckedItemIds({});
+    setAddPayMethod('duitnow');
+    setAddStatus('unpaid');
+    setAddModalOpen(true);
+
+    try {
+      const expRes = await apiRequest<any>('/expenses?limit=100');
+      setMyExpenses(expRes.expenses || []);
+      await refreshSplitFriendChoices('');
     } catch {
       // ignore
     }
@@ -820,6 +837,17 @@ export default function SplitsPage() {
 
           <div>
             <label className="block font-semibold text-[#334155] mb-1">Select Friend *</label>
+            <input
+              type="text"
+              value={friendSearchQuery}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFriendSearchQuery(val);
+                refreshSplitFriendChoices(val);
+              }}
+              placeholder="Search registered email/username (2+ chars)..."
+              className="ledger-input py-1.5 text-xs mb-1.5"
+            />
             <select
               value={selectedFriendKey}
               onChange={(e) => {

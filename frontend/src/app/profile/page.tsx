@@ -13,7 +13,7 @@ import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
 
 export default function ProfilePage() {
-  const { user, aiQuota, activeSubscription, setSessionFromPayload, refreshUser } = useAuth();
+  const { user, canAccessPage, aiQuota, activeSubscription, setSessionFromPayload, refreshUser } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 个人资料编辑状态（支持查看/编辑切换）
@@ -47,6 +47,7 @@ export default function ProfilePage() {
   }, [user]);
 
   const handleRefresh = async () => {
+    if (!canAccessPage('profile')) return;
     setRefreshing(true);
     try {
       await refreshUser();

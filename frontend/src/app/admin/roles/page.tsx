@@ -12,7 +12,7 @@ import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 
 export default function AdminRolesPage() {
-  const { user, refreshUser } = useAuth();
+  const { user, canAccessPage, refreshUser } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   const [activeTab, setActiveTab] = useState<'roles' | 'plans'>('roles');
@@ -30,6 +30,10 @@ export default function AdminRolesPage() {
   // 1. 从数据库同时加载角色权限矩阵与全部套餐页面权益
   const loadData = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('admin_roles')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const [matrixRes, plansRes] = await Promise.all([
@@ -47,7 +51,7 @@ export default function AdminRolesPage() {
         setRefreshing(false);
       }
     },
-    [showError, showSuccess]
+    [canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

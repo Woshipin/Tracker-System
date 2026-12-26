@@ -52,7 +52,7 @@ function formatExpiryInput(raw: string): string {
 }
 
 export default function BillingPlansPage() {
-  const { user, refreshUser } = useAuth();
+  const { user, canAccessPage, refreshUser } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   const [plans, setPlans] = useState<PlanItem[]>([]);
@@ -78,6 +78,10 @@ export default function BillingPlansPage() {
   // 1. 加载套餐与当前订阅状态
   const loadData = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('billing')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const [plansRes, billingRes] = await Promise.all([
@@ -95,7 +99,7 @@ export default function BillingPlansPage() {
         setRefreshing(false);
       }
     },
-    [showError, showSuccess]
+    [canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {

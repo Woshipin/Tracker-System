@@ -87,7 +87,7 @@ function nowTimeStr() {
 }
 
 export default function ExpensesPage() {
-  const { user, refreshUser, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -114,6 +114,7 @@ export default function ExpensesPage() {
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>({});
   const [splitPaymentMethod, setSplitPaymentMethod] = useState('duitnow');
   const [friendOptions, setFriendOptions] = useState<FriendOption[]>([]);
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
   const [selectedFriendKey, setSelectedFriendKey] = useState('');
   const [splitErrors, setSplitErrors] = useState<Record<string, string>>({});
   const [tagging, setTagging] = useState(false);
@@ -155,6 +156,10 @@ export default function ExpensesPage() {
   // 4. 分页请求后端支出列表
   const loadExpenses = useCallback(
     async (showToast = false) => {
+      if (!canAccessPage('expenses')) {
+        setLoading(false);
+        return;
+      }
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
@@ -179,7 +184,7 @@ export default function ExpensesPage() {
         setRefreshing(false);
       }
     },
-    [page, debouncedSearch, category, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, page, debouncedSearch, category, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -198,11 +203,14 @@ export default function ExpensesPage() {
     return () => window.removeEventListener('tracker:ledger-updated', onAiUpdated);
   }, [loadExpenses]);
 
-  // 5. 加载可分账的好友列表（包含已注册用户账号与 Friend Records）
-  const loadFriendOptions = useCallback(async () => {
+  // 5. 加载可分账的好友列表（默认加载个人 Friend Records，输入 >=2 字符按需安全检索已注册用户）
+  const loadFriendOptions = useCallback(async (query = '') => {
     try {
+      const cleanQ = query.trim();
       const [usersRes, recRes] = await Promise.all([
-        apiRequest<{ friends: any[] }>('/users/friends/search?q='),
+        cleanQ.length >= 2
+          ? apiRequest<{ friends: any[] }>(`/users/friends/search?q=${encodeURIComponent(cleanQ)}`)
+          : Promise.resolve({ friends: [] }),
         apiRequest<{ friends: any[] }>('/friends?limit=100'),
       ]);
       const opts: FriendOption[] = [];
@@ -422,10 +430,11 @@ export default function ExpensesPage() {
       if (it.id) init[it.id] = false;
     });
     setCheckedItemIds(init);
+    setFriendSearchQuery('');
     setSelectedFriendKey('');
     setSplitPaymentMethod(exp.payment_method || 'duitnow');
     setSplitErrors({});
-    loadFriendOptions();
+    loadFriendOptions('');
   };
 
   const selectedIds = Object.entries(checkedItemIds)
@@ -589,7 +598,7 @@ export default function ExpensesPage() {
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Time</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Payment Method</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Source</th>
-                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Actions</th>
+                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap sticky-action-th">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
@@ -651,7 +660,7 @@ export default function ExpensesPage() {
                           <td className="px-4 py-3 text-[#475569] whitespace-nowrap">
                             {formatLabel(exp.source)}
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <td className="px-4 py-3 text-right whitespace-nowrap sticky-action-td">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -914,6 +923,17 @@ export default function ExpensesPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold text-[#334155] mb-1">Select Friend</label>
+                <input
+                  type="text"
+                  value={friendSearchQuery}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFriendSearchQuery(val);
+                    loadFriendOptions(val);
+                  }}
+                  placeholder="Search registered email/username (2+ chars)..."
+                  className="ledger-input py-1.5 text-xs mb-1.5"
+                />
                 <select
                   value={selectedFriendKey}
                   onChange={(e) => {
