@@ -58,6 +58,7 @@ test.before(async () => {
 
 test.after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
+  await pool.end();
 });
 
 test('1. Pure Algorithm: Min-Cash-Flow Debt Simplification & DuitNow EMVCo QR Payload', () => {

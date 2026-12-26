@@ -24,7 +24,8 @@
     "test:integration": "node --test --test-concurrency=1 src/qa/integration.test.js",
     "test:e2e": "node --test --test-concurrency=1 src/qa/e2e.test.js",
     "test:features": "node --test --test-concurrency=1 src/qa/features_production.test.js",
-    "test:all": "node --test --test-concurrency=1 src/qa/unit.test.js src/qa/integration.test.js src/qa/e2e.test.js src/qa/features_production.test.js"
+    "test:security": "node --test --test-concurrency=1 src/qa/security_edge_regression.test.js",
+    "test:all": "node --test --test-concurrency=1 src/qa/unit.test.js src/qa/integration.test.js src/qa/e2e.test.js src/qa/features_production.test.js src/qa/security_edge_regression.test.js"
   },
   "keywords": [
     "tracker-system",

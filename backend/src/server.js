@@ -85,14 +85,22 @@ app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/splits/public', publicPayLimiter);
 
-// 5. 生产级健康检查接口（脱敏异常处理，不暴露内部连接串或 SQL 错误细节）
+// 5. 生产级健康检查接口（生产环境仅返回最小化存活状态，不暴露数据库名、连接池细节或内部报错）
 app.get('/api/health', async (req, res) => {
   try {
+    if (process.env.NODE_ENV === 'production') {
+      const result = await pool.query('SELECT NOW() AS time');
+      return res.json({
+        status: 'ok',
+        service: 'Tracker System App Backend',
+        time: result.rows[0].time,
+      });
+    }
     const [result, partitions] = await Promise.all([
       pool.query('SELECT current_database() AS db, NOW() AS time'),
       listAuditPartitions().catch(() => []),
     ]);
-    res.json({
+    return res.json({
       status: 'ok',
       service: 'Tracker System App Backend',
       database: result.rows[0].db,
@@ -104,7 +112,7 @@ app.get('/api/health', async (req, res) => {
     });
   } catch (err) {
     console.error('[HealthCheck Error]', err.message);
-    res.status(503).json({ status: 'degraded', error: 'Database Temporarily Unavailable.' });
+    return res.status(503).json({ status: 'degraded', error: 'Database Temporarily Unavailable.' });
   }
 });
 
