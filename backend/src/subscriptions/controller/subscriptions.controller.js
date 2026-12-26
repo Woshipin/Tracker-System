@@ -463,15 +463,15 @@ async function removeSavedCard(req, res) {
 
 // 5. 管理员 SaaS 概览与分页订阅/交易查询（补齐连续 6 个月趋势曲线，杜绝孤立单点）
 async function buildAdminOverviewPayload(filterArgs = {}) {
-  const cleanMonth = filterArgs.month && filterArgs.month.includes('-')
-    ? filterArgs.month.split('-')[1]
-    : filterArgs.month || '';
+  const rawMonth = String(filterArgs.month || '').trim();
+  const cleanMonth = rawMonth.includes('-') ? rawMonth.split('-')[1] : rawMonth;
+  const monthYearPrefix = rawMonth.includes('-') ? rawMonth.split('-')[0] : '';
 
   const [overview, subResult, txResult, cards, planMixRes, roleMixRes, revTrendRes, userTrendRes] =
     await Promise.all([
       subDb.getAdminSaasOverview({
         year: filterArgs.year,
-        month: cleanMonth,
+        month: rawMonth,
         startDate: filterArgs.startDate,
         endDate: filterArgs.endDate,
       }),
@@ -536,7 +536,7 @@ async function buildAdminOverviewPayload(filterArgs = {}) {
   const revByYm = new Map(revTrendRes.rows.map((r) => [r.ym, { revenue: Number(r.revenue), txCount: Number(r.tx_count) }]));
   const usersByYm = new Map(userTrendRes.rows.map((r) => [r.ym, Number(r.new_users)]));
   const now = new Date();
-  const baseYear = filterArgs.year ? Number(filterArgs.year) : now.getFullYear();
+  const baseYear = filterArgs.year ? Number(filterArgs.year) : monthYearPrefix ? Number(monthYearPrefix) : now.getFullYear();
   const baseMonthIdx = cleanMonth ? Number(cleanMonth) - 1 : now.getMonth();
 
   const sixMonthTrend = [];

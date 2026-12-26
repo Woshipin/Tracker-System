@@ -4,6 +4,7 @@
 
 const pool = require('../../config/db');
 const { createNotification } = require('../../notifications/db/notifications.db');
+const { monthToDateRange } = require('../../middleware/security');
 
 function getCurrentMonthStr() {
   const now = new Date();
@@ -73,6 +74,7 @@ function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
 async function listBudgetsWithProgress(userId, month = '') {
   const targetMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : getCurrentMonthStr();
 
+  const range = monthToDateRange(targetMonth);
   const [budgetsRes, spendRes] = await Promise.all([
     pool.query(
       `SELECT * FROM budgets WHERE user_id = $1 AND budget_month = $2 ORDER BY category ASC`,
@@ -82,9 +84,9 @@ async function listBudgetsWithProgress(userId, month = '') {
       `SELECT LOWER(category) AS category,
               COALESCE(SUM(CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_price END), 0)::numeric(12,2) AS spent
        FROM expenses
-       WHERE user_id = $1 AND TO_CHAR(expense_date, 'YYYY-MM') = $2
+       WHERE user_id = $1 AND expense_date >= $2::date AND expense_date < $3::date
        GROUP BY LOWER(category)`,
-      [userId, targetMonth]
+      [userId, range.start, range.endExclusive]
     ),
   ]);
 

@@ -3,6 +3,7 @@
  */
 
 const pool = require('../../config/db');
+const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
 // 1. 新增系统或好友分账通知
 async function createNotification({ userId, type = 'system', title, message, relatedId = '', relatedEntityId = '' }) {
@@ -20,6 +21,7 @@ async function listUserNotifications(
   userId,
   { search = '', status = '', month = '', startDate = '', endDate = '', page = 1, limit = 25 } = {}
 ) {
+  assertValidDateFilters({ month, startDate, endDate });
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
@@ -38,16 +40,19 @@ async function listUserNotifications(
     conditions.push('is_read = TRUE');
   }
   if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(created_at, 'YYYY-MM') = $${params.length}`);
+    const range = monthToDateRange(month);
+    if (range) {
+      params.push(`${range.start}T00:00:00Z`, `${range.endExclusive}T00:00:00Z`);
+      conditions.push(`created_at >= $${params.length - 1}::timestamptz AND created_at < $${params.length}::timestamptz`);
+    }
   }
   if (startDate) {
-    params.push(startDate);
-    conditions.push(`created_at::date >= $${params.length}::date`);
+    params.push(`${startDate.trim()}T00:00:00Z`);
+    conditions.push(`created_at >= $${params.length}::timestamptz`);
   }
   if (endDate) {
-    params.push(endDate);
-    conditions.push(`created_at::date <= $${params.length}::date`);
+    params.push(endDate.trim());
+    conditions.push(`created_at < ($${params.length}::date + INTERVAL '1 day')`);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;

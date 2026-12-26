@@ -1,16 +1,18 @@
 /**
- * 文件说明：系统审计日志数据库操作层（支持自动写入、1M+ 数据高效分页筛选与删除）
+ * 文件说明：系统审计日志数据库操作层（支持自动写入、PostgreSQL 声明式按月分区裁剪 TIMESTAMPTZ 范围过滤与 1M+ Keyset 游标极速查询）
  */
 
 const pool = require('../../config/db');
+const { cacheGetOrLoad, cacheDelPrefix } = require('../../config/cache');
 const { encodeCursor, decodeCursor } = require('../../middleware/pagination');
+const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
 // 1. 生成易读的日志编号（如 Log-4821）
 function generateLogCode() {
   return `Log-${Math.floor(1000 + Math.random() * 9000)}`;
 }
 
-// 2. 写入一条系统审计日志（供所有后端模块统一调用，兼容新旧字段参数）
+// 2. 写入一条系统审计日志（供所有后端模块统一调用，写入后同步失效审计计数短缓存）
 async function insertAuditLog({
   actorUserId = null,
   actor = null,
@@ -44,6 +46,7 @@ async function insertAuditLog({
        RETURNING *`,
       [logCode, actorUserId || null, finalActor, finalRole, module, action, finalTarget, finalDetails]
     );
+    cacheDelPrefix('aud_cnt:').catch(() => {});
     return rows[0];
   } catch (err) {
     console.error('审计日志写入失败:', err.message);
@@ -51,11 +54,12 @@ async function insertAuditLog({
   }
 }
 
-// 3. 分页 + 搜索 + 模块/操作/日期筛选查询（支持 1M+ 级别数据稳定查询）
+// 3. 分页 + 搜索 + 模块/操作/日期筛选查询（使用 TIMESTAMPTZ 范围谓词触发 PostgreSQL 声明式分区裁剪）
 async function listAuditLogs({
   page = 1,
   limit = 25,
   cursor = '',
+  skipCount = false,
   search = '',
   module = '',
   action = '',
@@ -63,6 +67,8 @@ async function listAuditLogs({
   startDate = '',
   endDate = '',
 } = {}) {
+  assertValidDateFilters({ month, startDate, endDate });
+
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
@@ -79,16 +85,19 @@ async function listAuditLogs({
     conditions.push(`action = $${params.length}`);
   }
   if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(created_at, 'YYYY-MM') = $${params.length}`);
+    const range = monthToDateRange(month);
+    if (range) {
+      params.push(`${range.start}T00:00:00Z`, `${range.endExclusive}T00:00:00Z`);
+      conditions.push(`created_at >= $${params.length - 1}::timestamptz AND created_at < $${params.length}::timestamptz`);
+    }
   }
   if (startDate) {
-    params.push(startDate);
-    conditions.push(`created_at::date >= $${params.length}::date`);
+    params.push(`${startDate.trim()}T00:00:00Z`);
+    conditions.push(`created_at >= $${params.length}::timestamptz`);
   }
   if (endDate) {
-    params.push(endDate);
-    conditions.push(`created_at::date <= $${params.length}::date`);
+    params.push(endDate.trim());
+    conditions.push(`created_at < ($${params.length}::date + INTERVAL '1 day')`);
   }
   if (search && search.trim()) {
     params.push(`%${search.trim()}%`);
@@ -127,8 +136,16 @@ async function listAuditLogs({
     dataParams = [...params, safeLimit + 1, offset];
   }
 
-  const [countRes, dataRes] = await Promise.all([
-    pool.query(`SELECT COUNT(*)::bigint AS total FROM audit_logs ${whereClause}`, params),
+  const needCount = !decodedCursor && !skipCount;
+  const countCacheKey = `aud_cnt:${JSON.stringify(params)}`;
+
+  const [total, dataRes] = await Promise.all([
+    needCount
+      ? cacheGetOrLoad(countCacheKey, 15, async () => {
+          const r = await pool.query(`SELECT COUNT(*)::bigint AS total FROM audit_logs ${whereClause}`, params);
+          return Number(r.rows[0]?.total || 0);
+        })
+      : Promise.resolve(null),
     pool.query(dataQuery, dataParams),
   ]);
 
@@ -136,17 +153,18 @@ async function listAuditLogs({
   const items = hasMore ? dataRes.rows.slice(0, safeLimit) : dataRes.rows;
   const lastRow = items[items.length - 1];
   const nextCursor = hasMore && lastRow ? encodeCursor({ c: lastRow.created_at, id: lastRow.id }) : null;
+  const resolvedTotal = total !== null ? total : items.length;
 
-  const total = Number(countRes.rows[0]?.total || 0);
   return {
     items,
     pagination: {
-      total,
+      total: resolvedTotal,
       page: safePage,
       limit: safeLimit,
-      totalPages: Math.max(Math.ceil(total / safeLimit), 1),
+      totalPages: total !== null ? Math.max(Math.ceil(resolvedTotal / safeLimit), 1) : 1,
       next_cursor: nextCursor,
       has_more: hasMore,
+      pagination_mode: decodedCursor ? 'keyset_cursor' : 'hybrid_offset_cursor',
     },
   };
 }
@@ -154,6 +172,7 @@ async function listAuditLogs({
 // 4. 根据 UUID 删除审计日志
 async function deleteAuditLogById(id) {
   const { rows } = await pool.query('DELETE FROM audit_logs WHERE id = $1 RETURNING id', [id]);
+  await cacheDelPrefix('aud_cnt:');
   return rows[0] || null;
 }
 

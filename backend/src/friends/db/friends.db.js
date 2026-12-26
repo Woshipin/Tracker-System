@@ -3,12 +3,14 @@
  */
 
 const pool = require('../../config/db');
+const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
 // 1. 分页查询用户的好友记录
 async function listFriendRecords(
   userId,
   { search = '', category = '', status = '', month = '', startDate = '', endDate = '', page = 1, limit = 25 } = {}
 ) {
+  assertValidDateFilters({ month, startDate, endDate });
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
@@ -30,8 +32,11 @@ async function listFriendRecords(
     conditions.push(`status = $${params.length}`);
   }
   if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(record_date, 'YYYY-MM') = $${params.length}`);
+    const range = monthToDateRange(month);
+    if (range) {
+      params.push(range.start, range.endExclusive);
+      conditions.push(`record_date >= $${params.length - 1}::date AND record_date < $${params.length}::date`);
+    }
   }
   if (startDate) {
     params.push(startDate);

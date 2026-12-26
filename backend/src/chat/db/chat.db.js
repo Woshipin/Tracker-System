@@ -59,7 +59,7 @@ async function findSessionById(sessionId, userId) {
   return rows[0] || null;
 }
 
-// 4. 查询某会话的全部聊天消息
+// 4. 查询某会话的全部聊天消息（以及批量查询多个会话消息以消除 1+N 查询）
 async function listSessionMessages(sessionId, userId, limit = 200) {
   const { rows } = await pool.query(
     `SELECT id, session_id, role, content, created_at
@@ -70,6 +70,23 @@ async function listSessionMessages(sessionId, userId, limit = 200) {
     [sessionId, userId, limit]
   );
   return rows;
+}
+
+async function listMessagesForSessions(sessionIds, userId) {
+  if (!Array.isArray(sessionIds) || sessionIds.length === 0) return new Map();
+  const { rows } = await pool.query(
+    `SELECT id, session_id, role, content, created_at
+     FROM ai_chat_messages
+     WHERE user_id = $1 AND session_id = ANY($2::uuid[])
+     ORDER BY created_at ASC`,
+    [userId, sessionIds]
+  );
+  const bySess = new Map();
+  for (const m of rows) {
+    if (!bySess.has(m.session_id)) bySess.set(m.session_id, []);
+    bySess.get(m.session_id).push(m);
+  }
+  return bySess;
 }
 
 // 5. 追加单条聊天消息并更新会话标题和活跃时间
@@ -112,6 +129,7 @@ module.exports = {
   createSession,
   findSessionById,
   listSessionMessages,
+  listMessagesForSessions,
   appendMessage,
   deleteSession,
 };

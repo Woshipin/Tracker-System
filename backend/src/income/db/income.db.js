@@ -1,15 +1,22 @@
 /**
- * 文件说明：收入模块数据库查询层（支持 1M+ Keyset Cursor 游标分页、多币种 MYR 换算与明细行事务操作）
+ * 文件说明：收入模块数据库查询层（支持 1M+ Keyset Cursor 极速游标分页、B-tree 日期区间索引下推与明细行事务操作）
  */
 
 const pool = require('../../config/db');
+const { cacheGet, cacheGetOrLoad } = require('../../config/cache');
 const { encodeCursor, decodeCursor } = require('../../middleware/pagination');
-const { formatPgDate } = require('../../middleware/security');
+const {
+  formatPgDate,
+  assertValidDateFilters,
+  monthToDateRange,
+} = require('../../middleware/security');
 
 async function listUserIncome(
   userId,
-  { search = '', category = '', month = '', startDate = '', endDate = '', page = 1, limit = 25, cursor = '' } = {}
+  { search = '', category = '', month = '', startDate = '', endDate = '', page = 1, limit = 25, cursor = '', skipCount = false } = {}
 ) {
+  assertValidDateFilters({ month, startDate, endDate });
+
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
@@ -27,24 +34,28 @@ async function listUserIncome(
     conditions.push(`i.category = $${params.length}`);
   }
   if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(i.income_date, 'YYYY-MM') = $${params.length}`);
+    const range = monthToDateRange(month);
+    if (range) {
+      params.push(range.start, range.endExclusive);
+      conditions.push(`i.income_date >= $${params.length - 1}::date AND i.income_date < $${params.length}::date`);
+    }
   }
   if (startDate) {
-    params.push(startDate);
+    params.push(startDate.trim());
     conditions.push(`i.income_date >= $${params.length}::date`);
   }
   if (endDate) {
-    params.push(endDate);
+    params.push(endDate.trim());
     conditions.push(`i.income_date <= $${params.length}::date`);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;
   const decodedCursor = decodeCursor(cursor);
+  const isCursorTurn = Boolean(decodedCursor && decodedCursor.d && decodedCursor.c && decodedCursor.id);
   let dataQuery;
   let dataParams;
 
-  if (decodedCursor && decodedCursor.d && decodedCursor.c && decodedCursor.id) {
+  if (isCursorTurn) {
     const p1 = params.length + 1;
     const p2 = params.length + 2;
     const p3 = params.length + 3;
@@ -67,8 +78,14 @@ async function listUserIncome(
     dataParams = [...params, safeLimit + 1, offset];
   }
 
-  const [countRes, dataRes] = await Promise.all([
-    pool.query(`SELECT COUNT(*)::bigint AS total FROM income_records i ${where}`, params),
+  const countCacheKey = `inc_cnt:${userId}:${JSON.stringify(params.slice(1))}`;
+  const [totalVal, dataRes] = await Promise.all([
+    isCursorTurn || skipCount
+      ? cacheGet(countCacheKey)
+      : cacheGetOrLoad(countCacheKey, 15, async () => {
+          const r = await pool.query(`SELECT COUNT(*)::bigint AS total FROM income_records i ${where}`, params);
+          return Number(r.rows[0]?.total || 0);
+        }),
     pool.query(dataQuery, dataParams),
   ]);
 
@@ -80,14 +97,15 @@ async function listUserIncome(
       ? encodeCursor({ d: formatPgDate(lastRow.income_date), c: lastRow.created_at, id: lastRow.id })
       : null;
 
-  const total = Number(countRes.rows[0]?.total || 0);
+  const total = typeof totalVal === 'number' ? totalVal : records.length;
   const pagination = {
     total,
     page: safePage,
     limit: safeLimit,
-    total_pages: Math.max(Math.ceil(total / safeLimit), 1),
+    total_pages: typeof totalVal === 'number' ? Math.max(Math.ceil(total / safeLimit), 1) : 1,
     next_cursor: nextCursor,
     has_more: hasMore,
+    pagination_mode: isCursorTurn ? 'keyset_cursor' : 'hybrid_offset_cursor',
   };
 
   if (records.length === 0) return { rows: [], pagination };

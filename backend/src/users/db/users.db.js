@@ -67,12 +67,11 @@ async function listUsersAdmin({ search = '', role = '', status = '', page = 1, l
        WHERE user_id = u.id AND LOWER(status) = 'active'
        ORDER BY created_at DESC LIMIT 1
      ) s ON true
-     LEFT JOIN (
-       SELECT user_id, COUNT(*)::int AS cnt
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::int AS cnt
        FROM ai_usage_logs
-       WHERE billing_month = $${billingIdx}
-       GROUP BY user_id
-     ) ai ON ai.user_id = u.id
+       WHERE user_id = u.id AND billing_month = $${billingIdx}
+     ) ai ON true
      ${where}
      ORDER BY u.created_at DESC
      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -180,12 +179,11 @@ async function findUserAdminById(id) {
        WHERE user_id = u.id AND LOWER(status) = 'active'
        ORDER BY created_at DESC LIMIT 1
      ) s ON true
-     LEFT JOIN (
-       SELECT user_id, COUNT(*)::int AS cnt
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::int AS cnt
        FROM ai_usage_logs
-       WHERE billing_month = $2
-       GROUP BY user_id
-     ) ai ON ai.user_id = u.id
+       WHERE user_id = u.id AND billing_month = $2
+     ) ai ON true
      WHERE u.id = $1
      LIMIT 1`,
     [id, billingMonth]

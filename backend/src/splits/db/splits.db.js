@@ -4,7 +4,7 @@
 
 const crypto = require('crypto');
 const pool = require('../../config/db');
-const { encodeCursor, decodeCursor } = require('../../middleware/pagination');
+const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
 // 1. 新增好友分账记录（自动生成唯一 share_token 供 DuitNow QR 与一键分享链接使用）
 async function createSplit(data) {
@@ -49,6 +49,7 @@ async function listSplitsForUser(
   userId,
   { tab = 'owed_to_me', search = '', status = '', category = '', month = '', startDate = '', endDate = '', page = 1, limit = 25 } = {}
 ) {
+  assertValidDateFilters({ month, startDate, endDate });
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
@@ -71,8 +72,11 @@ async function listSplitsForUser(
     conditions.push(`sp.category = $${params.length}`);
   }
   if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(sp.payment_date, 'YYYY-MM') = $${params.length}`);
+    const range = monthToDateRange(month);
+    if (range) {
+      params.push(range.start, range.endExclusive);
+      conditions.push(`sp.payment_date >= $${params.length - 1}::date AND sp.payment_date < $${params.length}::date`);
+    }
   }
   if (startDate) {
     params.push(startDate);

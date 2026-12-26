@@ -3,6 +3,32 @@
  */
 
 const pool = require('../../config/db');
+const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
+
+// 辅助函数：向条件数组中追加索引友好的 TIMESTAMPTZ 日期区间过滤（避免 TO_CHAR / ::date 破坏索引）
+function appendTimestampRangeConditions(col, { month = '', startDate = '', endDate = '' } = {}, params, conditions) {
+  assertValidDateFilters({
+    month: String(month || '').trim(),
+    startDate: String(startDate || '').trim(),
+    endDate: String(endDate || '').trim(),
+  });
+
+  if (month) {
+    const range = monthToDateRange(String(month).trim());
+    if (range) {
+      params.push(`${range.start}T00:00:00Z`, `${range.endExclusive}T00:00:00Z`);
+      conditions.push(`${col} >= $${params.length - 1}::timestamptz AND ${col} < $${params.length}::timestamptz`);
+    }
+  }
+  if (startDate) {
+    params.push(String(startDate).trim());
+    conditions.push(`${col} >= $${params.length}::date`);
+  }
+  if (endDate) {
+    params.push(String(endDate).trim());
+    conditions.push(`${col} < ($${params.length}::date + INTERVAL '1 day')`);
+  }
+}
 
 // 1. 获取用户保存的支付卡
 async function getUserCards(userId, { search = '', brand = '' } = {}) {
@@ -174,18 +200,7 @@ async function getUserTransactions(userId, { search = '', status = '', month = '
     params.push(status);
     conditions.push(`LOWER(status) = LOWER($${params.length})`);
   }
-  if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(paid_at, 'YYYY-MM') = $${params.length}`);
-  }
-  if (startDate) {
-    params.push(startDate);
-    conditions.push(`paid_at::date >= $${params.length}::date`);
-  }
-  if (endDate) {
-    params.push(endDate);
-    conditions.push(`paid_at::date <= $${params.length}::date`);
-  }
+  appendTimestampRangeConditions('paid_at', { month, startDate, endDate }, params, conditions);
 
   const where = `WHERE ${conditions.join(' AND ')}`;
   const [countRes, dataRes] = await Promise.all([
@@ -220,18 +235,7 @@ async function getAdminSubscriptionRecords({ search = '', status = '', month = '
     params.push(status);
     conditions.push(`LOWER(s.status) = LOWER($${params.length})`);
   }
-  if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(s.started_at, 'YYYY-MM') = $${params.length}`);
-  }
-  if (startDate) {
-    params.push(startDate);
-    conditions.push(`s.started_at::date >= $${params.length}::date`);
-  }
-  if (endDate) {
-    params.push(endDate);
-    conditions.push(`s.started_at::date <= $${params.length}::date`);
-  }
+  appendTimestampRangeConditions('s.started_at', { month, startDate, endDate }, params, conditions);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const [countRes, dataRes] = await Promise.all([
@@ -275,18 +279,7 @@ async function getAdminTransactions({ search = '', status = '', month = '', star
     params.push(status);
     conditions.push(`LOWER(status) = LOWER($${params.length})`);
   }
-  if (month) {
-    params.push(month);
-    conditions.push(`TO_CHAR(paid_at, 'YYYY-MM') = $${params.length}`);
-  }
-  if (startDate) {
-    params.push(startDate);
-    conditions.push(`paid_at::date >= $${params.length}::date`);
-  }
-  if (endDate) {
-    params.push(endDate);
-    conditions.push(`paid_at::date <= $${params.length}::date`);
-  }
+  appendTimestampRangeConditions('paid_at', { month, startDate, endDate }, params, conditions);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const [countRes, dataRes] = await Promise.all([
@@ -327,6 +320,68 @@ async function getAdminPaymentCards(search = '') {
 
 // 8. 管理员 SaaS 概览统计（支持按年份/月份/日期筛选，补充老板视角 MRR、付费转化率、ARPU 与活跃用户数）
 async function getAdminSaasOverview({ year = '', month = '', startDate = '', endDate = '' } = {}) {
+  const cleanYear = String(year || '').trim();
+  const cleanMonth = String(month || '').trim();
+  let normalizedYearMonth = '';
+  let standaloneMonthNum = 0;
+
+  if (cleanMonth) {
+    if (cleanMonth.includes('-')) {
+      normalizedYearMonth = cleanMonth;
+    } else if (/^\d{1,2}$/.test(cleanMonth)) {
+      const mNum = Number(cleanMonth);
+      if (mNum < 1 || mNum > 12) {
+        const err = new Error('Invalid month format. Expected YYYY-MM or 1-12.');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (cleanYear && /^\d{4}$/.test(cleanYear)) {
+        normalizedYearMonth = `${cleanYear}-${String(mNum).padStart(2, '0')}`;
+      } else {
+        standaloneMonthNum = mNum;
+      }
+    } else {
+      const err = new Error('Invalid month format. Expected YYYY-MM.');
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  assertValidDateFilters({
+    year: cleanYear,
+    month: normalizedYearMonth,
+    startDate: String(startDate || '').trim(),
+    endDate: String(endDate || '').trim(),
+  });
+
+  const addOverviewFilters = (col, paramsArr, condsArr) => {
+    if (normalizedYearMonth) {
+      const range = monthToDateRange(normalizedYearMonth);
+      if (range) {
+        paramsArr.push(`${range.start}T00:00:00Z`, `${range.endExclusive}T00:00:00Z`);
+        condsArr.push(`${col} >= $${paramsArr.length - 1}::timestamptz AND ${col} < $${paramsArr.length}::timestamptz`);
+      }
+    } else {
+      if (cleanYear) {
+        const y = Number(cleanYear);
+        paramsArr.push(`${y}-01-01T00:00:00Z`, `${y + 1}-01-01T00:00:00Z`);
+        condsArr.push(`${col} >= $${paramsArr.length - 1}::timestamptz AND ${col} < $${paramsArr.length}::timestamptz`);
+      }
+      if (standaloneMonthNum > 0) {
+        paramsArr.push(standaloneMonthNum);
+        condsArr.push(`EXTRACT(MONTH FROM ${col}) = $${paramsArr.length}`);
+      }
+    }
+    if (startDate) {
+      paramsArr.push(String(startDate).trim());
+      condsArr.push(`${col} >= $${paramsArr.length}::date`);
+    }
+    if (endDate) {
+      paramsArr.push(String(endDate).trim());
+      condsArr.push(`${col} < ($${paramsArr.length}::date + INTERVAL '1 day')`);
+    }
+  };
+
   const txParams = [];
   const txConds = ["LOWER(status) = 'paid'"];
   const userParams = [];
@@ -334,38 +389,9 @@ async function getAdminSaasOverview({ year = '', month = '', startDate = '', end
   const aiParams = [];
   const aiConds = [];
 
-  if (year) {
-    txParams.push(Number(year));
-    txConds.push(`EXTRACT(YEAR FROM paid_at) = $${txParams.length}`);
-    userParams.push(Number(year));
-    userConds.push(`EXTRACT(YEAR FROM created_at) = $${userParams.length}`);
-    aiParams.push(Number(year));
-    aiConds.push(`EXTRACT(YEAR FROM created_at) = $${aiParams.length}`);
-  }
-  if (month) {
-    txParams.push(Number(month));
-    txConds.push(`EXTRACT(MONTH FROM paid_at) = $${txParams.length}`);
-    userParams.push(Number(month));
-    userConds.push(`EXTRACT(MONTH FROM created_at) = $${userParams.length}`);
-    aiParams.push(Number(month));
-    aiConds.push(`EXTRACT(MONTH FROM created_at) = $${aiParams.length}`);
-  }
-  if (startDate) {
-    txParams.push(startDate);
-    txConds.push(`paid_at::date >= $${txParams.length}::date`);
-    userParams.push(startDate);
-    userConds.push(`created_at::date >= $${userParams.length}::date`);
-    aiParams.push(startDate);
-    aiConds.push(`created_at::date >= $${aiParams.length}::date`);
-  }
-  if (endDate) {
-    txParams.push(endDate);
-    txConds.push(`paid_at::date <= $${txParams.length}::date`);
-    userParams.push(endDate);
-    userConds.push(`created_at::date <= $${userParams.length}::date`);
-    aiParams.push(endDate);
-    aiConds.push(`created_at::date <= $${aiParams.length}::date`);
-  }
+  addOverviewFilters('paid_at', txParams, txConds);
+  addOverviewFilters('created_at', userParams, userConds);
+  addOverviewFilters('created_at', aiParams, aiConds);
 
   const txWhere = `WHERE ${txConds.join(' AND ')}`;
   const userWhere = userConds.length ? `WHERE ${userConds.join(' AND ')}` : '';
