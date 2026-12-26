@@ -3,7 +3,7 @@
  */
 
 const pool = require('../../config/db');
-const { cacheGet, cacheSet } = require('../../config/cache');
+const { cacheGet, cacheSet, cacheGetOrLoad } = require('../../config/cache');
 const { getDashboardData } = require('../db/dashboard.db');
 const { listBudgetsWithProgress } = require('../../budgets/db/budgets.db');
 const chatDb = require('../../chat/db/chat.db');
@@ -25,99 +25,91 @@ const {
   executeAiToolCall,
 } = require('../../services/aiTools.service');
 const { insertAuditLog } = require('../../audit/db/audit.db');
-const { isValidUuid } = require('../../middleware/security');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
 
-// 1. 获取实时仪表盘统计数据（带 20 秒 Redis/内存热点缓存 + 实时预算超速预警概要）
+// 1. 获取实时仪表盘统计数据（带 20 秒 Single-Flight 防击穿热点缓存 + 实时预算超速预警概要）
 async function getSummary(req, res) {
   try {
     const cacheKey = `dash:${req.user.id}:${req.query.year || ''}:${req.query.month || ''}:${req.query.startDate || ''}:${req.query.endDate || ''}:${req.query.page || 1}:${req.query.limit || 25}`;
     const bypassCache = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    if (!bypassCache) {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        return res.json({ ...cached, cached: true });
-      }
+    const loadDashboardPayload = async () => {
+      const [data, aiQuota, budgetOverview] = await Promise.all([
+        getDashboardData(req.user.id, {
+          year: req.query.year || '',
+          month: req.query.month || '',
+          startDate: req.query.startDate || '',
+          endDate: req.query.endDate || '',
+          page: req.query.page || 1,
+          limit: req.query.limit || 25,
+        }),
+        getUserAiQuotaStatus(req.user.id, req.user.role),
+        listBudgetsWithProgress(req.user.id).catch(() => null),
+      ]);
+
+      return {
+        currency: req.user.currency || 'MYR',
+        ...data,
+        budgetOverview,
+        aiQuota,
+      };
+    };
+
+    if (bypassCache) {
+      const freshPayload = await loadDashboardPayload();
+      await cacheSet(cacheKey, freshPayload, 20);
+      return res.json(freshPayload);
     }
 
-    const [data, aiQuota, budgetOverview] = await Promise.all([
-      getDashboardData(req.user.id, {
-        year: req.query.year || '',
-        month: req.query.month || '',
-        startDate: req.query.startDate || '',
-        endDate: req.query.endDate || '',
-        page: req.query.page || 1,
-        limit: req.query.limit || 25,
-      }),
-      getUserAiQuotaStatus(req.user.id, req.user.role),
-      listBudgetsWithProgress(req.user.id).catch(() => null),
-    ]);
+    const cached = await cacheGet(cacheKey);
+    if (cached) {
+      return res.json({ ...cached, cached: true });
+    }
 
-    const payload = {
-      currency: req.user.currency || 'MYR',
-      ...data,
-      budgetOverview,
-      aiQuota,
-    };
-    await cacheSet(cacheKey, payload, 20);
+    const payload = await cacheGetOrLoad(cacheKey, 20, loadDashboardPayload);
     return res.json(payload);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
-// 2. 获取侧边栏各模块实时记录计数
+// 2. 获取侧边栏各模块实时记录计数（合并为单条 SQL 查询 + 15 秒防击穿缓存，避免每次切页占用 10~15 个连接）
 async function getSidebarCounts(req, res) {
   try {
     const uid = req.user.id;
     const isAdmin = req.user.role === 'superadmin' || req.user.role === 'admin';
-    const [exp, inc, spl, frd, notif, myCards, myTx, bud, rec, grp] = await Promise.all([
-      pool.query('SELECT COUNT(*)::int AS c FROM expenses WHERE user_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS c FROM income_records WHERE user_id = $1', [uid]),
-      pool.query(
-        "SELECT COUNT(*)::int AS c FROM expense_splits WHERE (owner_user_id = $1 OR friend_user_id = $1) AND LOWER(status) = 'unpaid'",
+    const cacheKey = `counts:${uid}:${isAdmin ? 'adm' : 'usr'}`;
+
+    const counts = await cacheGetOrLoad(cacheKey, 15, async () => {
+      const adminColsSql = isAdmin
+        ? `,
+           (SELECT COUNT(*)::int FROM users) AS admin_users,
+           (SELECT COUNT(*)::int FROM plans) AS admin_plans,
+           (SELECT COUNT(*)::int FROM subscriptions) AS admin_subscriptions,
+           (SELECT COUNT(*)::int FROM subscription_transactions) AS admin_transactions,
+           (SELECT COUNT(*)::int FROM audit_logs) AS admin_audit`
+        : '';
+
+      const { rows } = await pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM expenses WHERE user_id = $1) AS expenses,
+           (SELECT COUNT(*)::int FROM income_records WHERE user_id = $1) AS income,
+           (SELECT COUNT(*)::int FROM expense_splits WHERE (owner_user_id = $1 OR friend_user_id = $1) AND LOWER(status) = 'unpaid') AS splits,
+           (SELECT COUNT(*)::int FROM friend_records WHERE user_id = $1) AS friends,
+           (SELECT COUNT(*)::int FROM notifications WHERE user_id = $1 AND is_read = FALSE) AS notifications,
+           (SELECT COUNT(*)::int FROM payment_cards WHERE user_id = $1) AS payment_cards,
+           (SELECT COUNT(*)::int FROM subscription_transactions WHERE user_id = $1) AS transactions,
+           (SELECT COUNT(*)::int FROM budgets WHERE user_id = $1) AS budgets,
+           (SELECT COUNT(*)::int FROM recurring_rules WHERE user_id = $1 AND status = 'active') AS recurring,
+           (SELECT COUNT(*)::int FROM trip_groups WHERE user_id = $1 AND status = 'active') AS groups${adminColsSql}`,
         [uid]
-      ),
-      pool.query('SELECT COUNT(*)::int AS c FROM friend_records WHERE user_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS c FROM notifications WHERE user_id = $1 AND is_read = FALSE', [uid]),
-      pool.query('SELECT COUNT(*)::int AS c FROM payment_cards WHERE user_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS c FROM subscription_transactions WHERE user_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS c FROM budgets WHERE user_id = $1', [uid]),
-      pool.query("SELECT COUNT(*)::int AS c FROM recurring_rules WHERE user_id = $1 AND status = 'active'", [uid]),
-      pool.query("SELECT COUNT(*)::int AS c FROM trip_groups WHERE user_id = $1 AND status = 'active'", [uid]),
-    ]);
-
-    const counts = {
-      expenses: exp.rows[0].c,
-      income: inc.rows[0].c,
-      splits: spl.rows[0].c,
-      friends: frd.rows[0].c,
-      notifications: notif.rows[0].c,
-      payment_cards: myCards.rows[0].c,
-      transactions: myTx.rows[0].c,
-      budgets: bud.rows[0].c,
-      recurring: rec.rows[0].c,
-      groups: grp.rows[0].c,
-    };
-
-    if (isAdmin) {
-      const [usersC, plansC, subsC, allTxC, auditC] = await Promise.all([
-        pool.query('SELECT COUNT(*)::int AS c FROM users'),
-        pool.query('SELECT COUNT(*)::int AS c FROM plans'),
-        pool.query('SELECT COUNT(*)::int AS c FROM subscriptions'),
-        pool.query('SELECT COUNT(*)::int AS c FROM subscription_transactions'),
-        pool.query('SELECT COUNT(*)::int AS c FROM audit_logs'),
-      ]);
-      counts.admin_users = usersC.rows[0].c;
-      counts.admin_plans = plansC.rows[0].c;
-      counts.admin_subscriptions = subsC.rows[0].c;
-      counts.admin_transactions = allTxC.rows[0].c;
-      counts.admin_audit = auditC.rows[0].c;
-    }
+      );
+      return rows[0] || {};
+    });
 
     return res.json({ counts });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -131,14 +123,14 @@ async function getAiGreeting(req, res) {
     });
     return res.json(greetingData);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
-// 3b. 获取用户已存入数据库的 AI 聊天会话列表
+// 3b. 获取用户已存入数据库的 AI 聊天会话列表（使用批量 ANY($2::uuid[]) 消除 1+N 查询）
 async function listChatSessions(req, res) {
   try {
-    let sessions = await chatDb.listUserSessions(req.user.id);
+    const sessions = await chatDb.listUserSessions(req.user.id);
     if (sessions.length === 0) {
       const language = String(req.query.lang || 'en').trim();
       const greetingData = await fetchAiGreeting({
@@ -152,15 +144,17 @@ async function listChatSessions(req, res) {
       );
       return res.json({ sessions: [created] });
     }
-    const enriched = await Promise.all(
-      sessions.map(async (s) => ({
-        ...s,
-        messages: await chatDb.listSessionMessages(s.id, req.user.id),
-      }))
+    const msgMap = await chatDb.listMessagesForSessions(
+      sessions.map((s) => s.id),
+      req.user.id
     );
+    const enriched = sessions.map((s) => ({
+      ...s,
+      messages: msgMap.get(s.id) || [],
+    }));
     return res.json({ sessions: enriched });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -175,7 +169,7 @@ async function createChatSession(req, res) {
     const session = await chatDb.createSession(req.user.id, title, greetingData.greeting);
     return res.status(201).json({ message: 'New AI Conversation Created.', session });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -189,7 +183,7 @@ async function getChatSessionMessages(req, res) {
     const messages = await chatDb.listSessionMessages(session.id, req.user.id);
     return res.json({ session: { ...session, messages } });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -211,7 +205,7 @@ async function deleteChatSession(req, res) {
     });
     return res.json({ message: 'Conversation Deleted Successfully.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -301,7 +295,7 @@ async function runAiAnalysis(req, res) {
       aiQuota: quota,
     });
   } catch (err) {
-    return res.status(err.statusCode || 500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -448,7 +442,7 @@ async function chatAi(req, res) {
       aiQuota: quota,
     });
   } catch (err) {
-    return res.status(err.statusCode || 500).json({ error: err.message });
+    return sendSafeError(res, err);
   }
 }
 
@@ -652,9 +646,9 @@ async function chatAiStream(req, res) {
     return res.end();
   } catch (err) {
     if (!res.headersSent) {
-      return res.status(err.statusCode || 500).json({ error: err.message });
+      return sendSafeError(res, err);
     }
-    sendEvent('error', { error: err.message || 'AI Stream Error.' });
+    sendEvent('error', { error: err.statusCode && err.statusCode < 500 ? err.message : 'AI Stream Error.' });
     return res.end();
   }
 }
