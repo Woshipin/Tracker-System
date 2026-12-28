@@ -139,8 +139,8 @@ test('Integration 4: 验证 1M+ 级别高性能 PostgreSQL 索引与服务端分
   const names = new Set(idxRes.rows.map((r) => r.indexname));
 
   // 检查各核心大表均已建立 B-tree 复合索引与 GIN 全文检索索引
-  assert.ok(names.has('idx_expenses_user_date'));
-  assert.ok(names.has('idx_expenses_items_name_trgm'));
+  assert.ok(names.has('idx_expense_record_user_date'));
+  assert.ok(names.has('idx_expense_record_item_name_trgm'));
   assert.ok(names.has('idx_income_user_date'));
   assert.ok(names.has('idx_income_name_trgm'));
   assert.ok(names.has('idx_friends_user_date'));

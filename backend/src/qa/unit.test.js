@@ -47,7 +47,7 @@ test('Unit 3: Expense 规范化自动转小写并准确计算 Items Line 合计'
   assert.equal(payload.items_name, 'sushi zanmai dinner');
   assert.equal(payload.category, 'dining');
   assert.equal(payload.payment_method, 'credit card');
-  assert.equal(payload.source, 'manual');
+  assert.equal(payload.entry_source, 'manual');
   assert.equal(payload.items_line.length, 2);
   assert.equal(payload.items_line[0].items_name, 'salmon sashimi');
   assert.equal(payload.items_line[0].total_price, 63.6);

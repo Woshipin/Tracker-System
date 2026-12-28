@@ -61,28 +61,9 @@ export function formatTime(timeStr?: string | null): string {
   return String(timeStr).slice(0, 8);
 }
 
-// 5. 将后端/数据库小写值转换为前端优雅的首字母大写格式（例如 ai_scan -> AI Scan，bank_transfer -> Bank Transfer）
-const SPECIAL_LABELS: Record<string, string> = {
-  ai_scan: 'AI Scan',
-  'ai scan': 'AI Scan',
-  e_wallet: 'E-Wallet',
-  duitnow: 'DuitNow',
-  bank_transfer: 'Bank Transfer',
-  card: 'Credit / Debit Card',
-  cash: 'Cash',
-  manual: 'Manual',
-  paid: 'Paid',
-  unpaid: 'Unpaid',
-  active: 'Active',
-  inactive: 'Inactive',
-  pending: 'Pending',
-};
-
+// 5. 直接保留数据库原始内容显示，不做首字母大写转换
 export function formatLabel(raw?: string | null): string {
   if (!raw) return '—';
-  const key = String(raw).trim().toLowerCase();
-  if (SPECIAL_LABELS[key]) return SPECIAL_LABELS[key];
-  return key
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  const trimmed = String(raw).trim();
+  return trimmed.length > 0 ? trimmed : '—';
 }

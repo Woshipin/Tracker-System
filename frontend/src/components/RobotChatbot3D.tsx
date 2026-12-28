@@ -155,6 +155,7 @@ export function RobotChatbot3D({
   const [speechSupported, setSpeechSupported] = useState(false);
   const recognitionRef = useRef<any>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -244,7 +245,10 @@ export function RobotChatbot3D({
   const activeSession = sessions.find((s) => s.id === activeId) || sessions[0];
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const el = chatContainerRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
   }, [activeSession?.messages?.length, openingGreeting, streamingReply, pendingUserMsg]);
 
   // 5. 浏览器免费语音听写（Web Speech API）
@@ -639,6 +643,7 @@ export function RobotChatbot3D({
 
           {/* 聊天内容显示区 */}
           <div
+            ref={chatContainerRef}
             className={`flex-1 overflow-y-auto sidebar-scroll p-4 sm:p-6 space-y-4 ${
               compact ? 'min-h-[380px] max-h-[58vh]' : 'min-h-[460px] max-h-[580px]'
             }`}

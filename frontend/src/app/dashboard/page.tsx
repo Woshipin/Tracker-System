@@ -39,6 +39,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import { PaginationBar } from '@/components/Pagination';
 import { FilterBar } from '@/components/FilterBar';
 import { RobotChatbot3D } from '@/components/RobotChatbot3D';
+import { FloatingAiJumpButton } from '@/components/FloatingAiJumpButton';
 
 const LIGHT_PIE_COLORS = ['#0F172A', '#334155', '#64748B', '#0F766E', '#475569', '#94A3B8', '#CBD5E1'];
 const DARK_PIE_COLORS = ['#F8FAFC', '#38BDF8', '#2DD4BF', '#A78BFA', '#94A3B8', '#60A5FA', '#CBD5E1'];
@@ -546,32 +547,35 @@ export default function DashboardPage() {
             </div>
 
             {/* 8. 底部持久化 AI 财务聊天助手（受当前套餐 ai_analysis 权益控制，未解锁时优雅展示升级提示卡片且绝不触发 403） */}
-            {canUseAi ? (
-              <RobotChatbot3D onQuotaUsed={refreshUser} onDataMutated={() => loadDashboard(false)} />
-            ) : (
-              <div className="ledger-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] flex items-center justify-center shrink-0">
-                    <Lock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-display font-bold text-sm text-[#0F172A]">
-                      AI Financial Analysis Locked
+            <div id="ai-chatbot-section" className="pb-20">
+              {canUseAi ? (
+                <RobotChatbot3D onQuotaUsed={refreshUser} onDataMutated={() => loadDashboard(false)} />
+              ) : (
+                <div className="ledger-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#EF4444] border border-[#FECACA] flex items-center justify-center shrink-0">
+                      <Lock className="w-5 h-5" />
                     </div>
-                    <p className="text-xs text-[#64748B] mt-0.5">
-                      Upgrade Your Plan To Unlock AI Financial Analysis &amp; Chatbot.
-                    </p>
+                    <div>
+                      <div className="font-display font-bold text-sm text-[#0F172A]">
+                        AI Financial Analysis Locked
+                      </div>
+                      <p className="text-xs text-[#64748B] mt-0.5">
+                        Upgrade Your Plan To Unlock AI Financial Analysis &amp; Chatbot.
+                      </p>
+                    </div>
                   </div>
+                  <Link href="/billing" className="btn-primary text-xs shrink-0 py-2">
+                    <span>View Subscription Plans</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </Link>
                 </div>
-                <Link href="/billing" className="btn-primary text-xs shrink-0 py-2">
-                  <span>View Subscription Plans</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            )}
+              )}
+            </div>
           </>
         )}
       </div>
+      {canUseAi && <FloatingAiJumpButton targetId="ai-chatbot-section" label="AI Assistant" />}
     </AppShell>
   );
 }

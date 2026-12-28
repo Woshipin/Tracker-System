@@ -39,6 +39,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import { FilterBar } from '@/components/FilterBar';
 import { PaginationBar } from '@/components/Pagination';
 import { RobotChatbot3D } from '@/components/RobotChatbot3D';
+import { FloatingAiJumpButton } from '@/components/FloatingAiJumpButton';
 
 const LIGHT_PIE_COLORS = ['#0F172A', '#334155', '#0F766E', '#64748B', '#94A3B8', '#CBD5E1'];
 const DARK_PIE_COLORS = ['#F8FAFC', '#38BDF8', '#2DD4BF', '#A78BFA', '#94A3B8', '#60A5FA'];
@@ -663,14 +664,17 @@ export default function AdminOverviewPage() {
             </div>
 
             {/* 9. 老板专属 SaaS Executive AI 商业经营顾问（与 Dashboard 底部 AI 助手同款设计） */}
-            <RobotChatbot3D
-              mode="saas_executive"
-              onQuotaUsed={refreshUser}
-              onDataMutated={() => loadData(false)}
-            />
+            <div id="ai-chatbot-section" className="pb-20">
+              <RobotChatbot3D
+                mode="saas_executive"
+                onQuotaUsed={refreshUser}
+                onDataMutated={() => loadData(false)}
+              />
+            </div>
           </>
         )}
       </div>
+      <FloatingAiJumpButton targetId="ai-chatbot-section" label="AI Assistant" />
     </AppShell>
   );
 }

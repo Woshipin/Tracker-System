@@ -140,10 +140,24 @@ test('3. Monthly Budgets & Predictive Pace Alerts + Zod Validation', async () =>
   const month = new Date().toISOString().slice(0, 7);
   const saveRes = await reqJson('POST', '/budgets', {
     token: pin1Token,
-    body: { category: 'dining', budget_month: month, monthly_limit: 500, alert_threshold_pct: 75, notes: 'Monthly dining cap' },
+    body: { category: 'dining', period_type: 'monthly', budget_month: month, monthly_limit: 500, alert_threshold_pct: 75, notes: 'Monthly dining cap' },
   });
   assert.equal(saveRes.status, 201);
-  assert.ok(['on_track', 'pace_warning', 'exceeded'].includes(saveRes.data.budget.pace_status));
+  assert.ok(['on_track', 'approaching', 'pace_warning', 'exceeded'].includes(saveRes.data.budget.pace_status));
+
+  // 验证 Daily 与 Yearly 限额同样可用
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const yearStr = new Date().toISOString().slice(0, 4);
+  const dailyRes = await reqJson('POST', '/budgets', {
+    token: pin1Token,
+    body: { category: 'dining', period_type: 'daily', budget_month: todayStr, monthly_limit: 10, alert_threshold_pct: 80 },
+  });
+  assert.equal(dailyRes.status, 201);
+  const yearlyRes = await reqJson('POST', '/budgets', {
+    token: pin1Token,
+    body: { category: 'dining', period_type: 'yearly', budget_month: yearStr, monthly_limit: 5000, alert_threshold_pct: 80 },
+  });
+  assert.equal(yearlyRes.status, 201);
 
   const listRes = await reqJson('GET', `/budgets?month=${month}`, { token: pin1Token });
   assert.equal(listRes.status, 200);
@@ -317,7 +331,7 @@ test('8. Production Optimizations: Partitioning, Keyset Cursor, Cache, Health, R
       await client.query('SET LOCAL ROLE tracker_rls_app');
       await client.query("SELECT set_config('app.current_user_id', $1, true)", [pin2Id]);
       await client.query("SELECT set_config('app.current_user_role', 'normal_user', true)");
-      const leakCheck = await client.query('SELECT id FROM expenses WHERE user_id = $1', [pin1Id]);
+      const leakCheck = await client.query('SELECT id FROM expense_record WHERE user_id = $1', [pin1Id]);
       assert.equal(leakCheck.rowCount, 0, 'PostgreSQL RLS must block pin2 from reading pin1 expenses');
       await client.query('COMMIT');
     } finally {
@@ -403,7 +417,7 @@ test('10. Option B Unlimited Custom Plans: Decoupled Roles, Per-Plan Workspace A
   assert.equal(customPlan.isCustomPlan, true);
   assert.equal(customPlan.mappedRole, 'custom');
   assert.equal(customPlan.allowedPagesCount, 8);
-  assert.equal(customPlan.totalWorkspacePages, 15);
+  assert.equal(customPlan.totalWorkspacePages, 20);
 
   try {
     // 10b. 验证 SaaS Overview 立即识别第 4 个套餐且初始人数为 0（无重复计算）

@@ -98,14 +98,14 @@ test('Security 1: 安全响应头（CSP/CORP/HSTS/nosniff）与健康检查生�
 });
 
 // 2. 验证后台 RBAC 矩阵真实拦截直连 API 请求，且废弃的 admin_billing 权限残留已清理
-test('Security 2: 后台 RBAC 矩阵直连 HTTP 强拦截与 22×5=110 干净权限表结构', async () => {
+test('Security 2: 后台 RBAC 矩阵直连 HTTP 强拦截与 27×5=135 干净权限表结构', async () => {
   const matrixCountRes = await pool.query(
     `SELECT COUNT(*)::int AS total,
             COUNT(*) FILTER (WHERE page_key = 'admin_billing')::int AS legacy_count
      FROM role_page_permissions`
   );
   assert.equal(matrixCountRes.rows[0].legacy_count, 0, 'Orphaned admin_billing rows must be removed');
-  assert.equal(matrixCountRes.rows[0].total, 110, 'Exact 22 pages × 5 roles = 110 rows expected');
+  assert.equal(matrixCountRes.rows[0].total, 135, 'Exact 27 pages × 5 roles = 135 rows expected');
 
   // 默认 admin 角色的 admin_roles=FALSE，直连 /roles/matrix 必须返回 403
   const adminRolesTry = await reqJson('GET', '/roles/matrix', { token: pin2Token });
@@ -503,7 +503,7 @@ test('AI Flywheel & Security 11: 聊天卡号脱敏、新模块工具、删除�
     assert.ok(addExpRes.data.executedTools.some((t) => t.name === 'expense_add' && t.ok));
 
     const foundExp = await pool.query(
-      `SELECT id FROM expenses WHERE user_id = $1 AND items_name ILIKE '%confirmtest%' ORDER BY created_at DESC LIMIT 1`,
+      `SELECT id FROM expense_record WHERE user_id = $1 AND item_name ILIKE '%confirmtest%' ORDER BY created_at DESC LIMIT 1`,
       [pin1Id]
     );
     assert.equal(foundExp.rowCount, 1, 'Visa-disambiguated expense must be saved in PostgreSQL');
@@ -514,7 +514,7 @@ test('AI Flywheel & Security 11: 聊天卡号脱敏、新模块工具、删除�
       body: { session_id: sessionId, message: '帮我删掉 ConfirmTest 那笔支出' },
     });
     assert.equal(delAsk.status, 200);
-    const stillExists = await pool.query('SELECT id FROM expenses WHERE id = $1', [createdExpId]);
+    const stillExists = await pool.query('SELECT id FROM expense_record WHERE id = $1', [createdExpId]);
     assert.equal(stillExists.rowCount, 1, 'Expense must NOT be deleted before explicit confirmation');
 
     const delConfirm = await reqJson('POST', '/dashboard/ai-chat', {
@@ -522,7 +522,7 @@ test('AI Flywheel & Security 11: 聊天卡号脱敏、新模块工具、删除�
       body: { session_id: sessionId, message: '确认删除' },
     });
     assert.equal(delConfirm.status, 200);
-    const afterConfirm = await pool.query('SELECT id FROM expenses WHERE id = $1', [createdExpId]);
+    const afterConfirm = await pool.query('SELECT id FROM expense_record WHERE id = $1', [createdExpId]);
     assert.equal(afterConfirm.rowCount, 0, 'Expense must be deleted after explicit confirmation');
     createdExpId = '';
 

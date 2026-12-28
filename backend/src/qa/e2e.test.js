@@ -362,7 +362,7 @@ test('E2E Full System Flow: 注册 pin1-pin5 五角色账号 + 支付卡 CRUD + 
     token: pin1Token,
     body: {
       cardholderName: 'Pin1 Temp Card',
-      cardNumber: '5511223344559999',
+      cardNumber: '5555555555554444',
       expiryDate: '06/28',
       cvv: '456',
       isDefault: false,
@@ -416,7 +416,7 @@ test('E2E Full System Flow: 注册 pin1-pin5 五角色账号 + 支付卡 CRUD + 
       planId: premiumPlan.id,
       billingCycle: 'monthly',
       cardholderName: 'Pin4 Premium',
-      cardNumber: '5511223344554444',
+      cardNumber: '5555555555554444',
       expiryDate: '08/28',
       cvv: '321',
       saveCard: true,
@@ -477,7 +477,7 @@ test('E2E Full System Flow: 注册 pin1-pin5 五角色账号 + 支付卡 CRUD + 
 
   // 核对数据库中确实新增了 AI 写入的 3 条支出记录
   const expCheck = await pool.query(
-    "SELECT COUNT(*)::int AS c FROM expenses WHERE user_id = $1 AND source = 'ai_chat'",
+    "SELECT COUNT(*)::int AS c FROM expense_record WHERE user_id = $1 AND entry_source = 'ai_chat'",
     [pinAccounts.pin1.user.id]
   );
   assert.equal(expCheck.rows[0].c, 3);
@@ -513,7 +513,7 @@ test('E2E Full System Flow: 注册 pin1-pin5 五角色账号 + 支付卡 CRUD + 
     assert.equal(rbacBlockedChat.data.blocked, true);
 
     const pin5ExpCount = await pool.query(
-      'SELECT COUNT(*)::int AS c FROM expenses WHERE user_id = $1',
+      'SELECT COUNT(*)::int AS c FROM expense_record WHERE user_id = $1',
       [pin5Account.user.id]
     );
     assert.equal(pin5ExpCount.rows[0].c, 0);

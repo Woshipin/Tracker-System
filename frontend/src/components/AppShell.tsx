@@ -9,6 +9,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   Receipt,
+  Crown,
   Wallet,
   Users,
   UserPlus,
@@ -33,6 +34,13 @@ import {
   Repeat,
   Plane,
   FileSpreadsheet,
+  Tags,
+  Coins,
+  Globe2,
+  Landmark,
+  WalletCards,
+  Settings,
+  ChevronDown,
 } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useAlert } from './AlertProvider';
@@ -49,7 +57,7 @@ interface NavItem {
   isReminder?: boolean;
 }
 
-const PUBLIC_PATHS = new Set(['/', '/login', '/register', '/reset-password']);
+const PUBLIC_PATHS = new Set(['/', '/login', '/register', '/reset-password', '/plans']);
 
 // 1. 用户工作区导航（label 与每个页面的 Header title 保持 100% 一致）
 const WORKSPACE_NAV: NavItem[] = [
@@ -69,10 +77,19 @@ const WORKSPACE_NAV: NavItem[] = [
     icon: Bell,
     isReminder: true,
   },
-  { href: '/billing', label: 'Subscription Plans', pageKey: 'billing', icon: Layers },
+  { href: '/billing', label: 'My Subscription Plans', pageKey: 'billing', icon: Layers },
   { href: '/payment-cards', label: 'My Payment Cards', pageKey: 'payment_cards', icon: CreditCard },
   { href: '/transactions', label: 'Transactions', pageKey: 'transactions', icon: ReceiptText },
   { href: '/profile', label: 'Profile & Security', pageKey: 'profile', icon: UserCircle2 },
+];
+
+// 1b. Setting 下拉菜单项（可在侧边栏展开/收起）
+const SETTING_NAV: NavItem[] = [
+  { href: '/categories', label: 'Category', pageKey: 'categories', icon: Tags },
+  { href: '/payment-methods', label: 'Payment Method', pageKey: 'payment_methods', icon: WalletCards },
+  { href: '/currencies', label: 'Currency (Live FX)', pageKey: 'currencies', icon: Coins },
+  { href: '/exchange-rates', label: 'Live Exchange Rates', pageKey: 'exchange_rates', icon: Globe2 },
+  { href: '/lhdn-tags', label: 'Malaysia LHDN Tax Relief Tag', pageKey: 'lhdn_tags', icon: Landmark },
 ];
 
 // 2. 管理员后台导航（label 与后台页面的 Header title 保持 100% 一致）
@@ -134,6 +151,10 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [redBorderEnabled, setRedBorderEnabled] = useState(true);
+  const [settingOpen, setSettingOpen] = useState(() =>
+    SETTING_NAV.some((item) => pathname === item.href)
+  );
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const navScrollRef = useRef<HTMLElement | null>(null);
 
@@ -142,7 +163,15 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setCollapsed(localStorage.getItem('tracker_sidebar_collapsed') === '1');
+      setRedBorderEnabled(localStorage.getItem('tracker_notif_red_border') !== '0');
     }
+    const onToggleBorder = () => {
+      if (typeof window !== 'undefined') {
+        setRedBorderEnabled(localStorage.getItem('tracker_notif_red_border') !== '0');
+      }
+    };
+    window.addEventListener('tracker:notif-border-toggle', onToggleBorder);
+    return () => window.removeEventListener('tracker:notif-border-toggle', onToggleBorder);
   }, []);
 
   // 3. 路由守卫：未登录自动跳转至登录页
@@ -224,14 +253,15 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
   };
 
   const getNavItemClasses = (item: NavItem, active: boolean) => {
-    const hasAlert = item.isReminder && unreadNotifications > 0;
+    const notifCount = Math.max(unreadNotifications, Number(sidebarCounts[item.pageKey] || 0));
+    const hasAlert = item.isReminder && redBorderEnabled && notifCount > 0;
     if (active) {
       return hasAlert
         ? 'bg-gradient-to-r from-[#111827] to-[#334155] text-white border border-[#EF4444] shadow-xs'
         : 'bg-gradient-to-r from-[#111827] to-[#334155] text-white border border-transparent shadow-xs';
     }
     if (hasAlert) {
-      return 'bg-[#FEF2F2]/60 text-[#991B1B] border border-[#F87171] hover:bg-[#FEF2F2] hover:border-[#EF4444] hover:text-[#7F1D1D]';
+      return 'bg-[#FEF2F2]/60 dark:bg-red-950/30 text-[#991B1B] dark:text-red-300 border border-[#F87171] dark:border-red-500/80 hover:bg-[#FEF2F2] dark:hover:bg-red-950/50 hover:border-[#EF4444] hover:text-[#7F1D1D] dark:hover:text-red-200';
     }
     return 'text-[#475569] border border-transparent hover:bg-white hover:text-[#0F172A] hover:border-[#E2E8F0]';
   };
@@ -353,6 +383,87 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                   </Link>
                 );
               })}
+
+              {/* 可展开/收起的 Setting 下拉分组 */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSettingOpen((p) => !p)}
+                  title="Setting"
+                  className={`w-full flex items-center ${
+                    collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                  } py-2 rounded-lg text-[13px] font-medium transition ${
+                    SETTING_NAV.some((s) => pathname === s.href)
+                      ? 'text-[#0F172A] dark:text-white bg-[#F1F5F9] dark:bg-[#1E293B]'
+                      : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Settings className="w-4 h-4 shrink-0" />
+                    {!collapsed && <span>Setting</span>}
+                  </span>
+                  {!collapsed && (
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        settingOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {settingOpen && (
+                  <div className={`${collapsed ? 'mt-1 space-y-0.5' : 'mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5'}`}>
+                    {SETTING_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = pathname === item.href;
+                      const allowed = canAccessPage(item.pageKey);
+                      if (!allowed) {
+                        return (
+                          <button
+                            key={item.href}
+                            type="button"
+                            onClick={() =>
+                              showError(
+                                'Page Access Restricted',
+                                `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                              )
+                            }
+                            title={`${item.label} (Locked)`}
+                            className={`w-full flex items-center ${
+                              collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                            } py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              {!collapsed && <span className="break-words text-left">{item.label}</span>}
+                            </span>
+                            {!collapsed && <Lock className="w-3 h-3 shrink-0" />}
+                          </button>
+                        );
+                      }
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          prefetch={false}
+                          title={item.label}
+                          className={`flex items-center ${
+                            collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                          } py-1.5 rounded-lg text-[12px] font-medium transition ${getNavItemClasses(
+                            item,
+                            active
+                          )}`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            {!collapsed && <span className="break-words">{item.label}</span>}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             {visibleAdminItems.length > 0 && (
@@ -444,8 +555,8 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
 
         {/* 6. 右侧主内容区（独立垂直滚动容器，确保顶部栏与左侧栏始终固定不漂移） */}
         <div className="flex-1 min-w-0 flex flex-col md:h-full md:overflow-hidden pb-20 md:pb-0">
-          <header className="sticky top-0 md:static shrink-0 z-10 min-h-14 py-2 bg-white/95 border-b border-[#E5E7EB]/90 px-4 sm:px-6 lg:px-7 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <header className="sticky top-0 md:static shrink-0 z-10 min-h-14 py-2.5 bg-white/95 border-b border-[#E5E7EB]/90 px-4 sm:px-6 lg:px-7 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-[140px] flex-1">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -466,23 +577,36 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end max-w-full">
               {/* 顶部工具栏：三语切换（EN/中文/BM）与 Light/Dark 切换 */}
               <div className="hidden sm:flex items-center">
                 <PreferenceControls compact />
               </div>
 
-              {/* 顶部栏内嵌 Ask AI 快捷入口（绝不遮挡页面底部任何按钮或 Chatbot 的 Send 按钮） */}
+              {/* 顶部栏：Subscription Plans 入口 */}
+              <Link
+                href="/plans"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-semibold bg-gradient-to-b from-white to-[#F3F4F6] text-[#111827] border border-[#D5DAE2] hover:border-[#94A3B8] transition whitespace-nowrap"
+              >
+                <Crown className="w-3.5 h-3.5 text-[#D97706] dark:text-[#FBBF24]" />
+                <span>Subscription Plans</span>
+              </Link>
+
+              {/* 顶部栏内嵌 3D 动态 AI Assistant 快捷入口（带呼吸光环与交互动画，绝不遮挡页面底部任何按钮） */}
               {canAccessPage('ai_analysis') && (
                 <button
                   type="button"
                   onClick={() => setChatDrawerOpen(true)}
-                  aria-label="Open AI Financial Assistant"
+                  aria-label="Open AI Assistant"
                   title="Open 小追 (Aria) AI Assistant"
-                  className="inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-[11px] font-semibold bg-gradient-to-r from-[#111827] to-[#334155] text-white border border-[#1E293B] dark:from-[#F8FAFC] dark:to-[#CBD5E1] dark:text-[#0F172A] dark:border-[#E2E8F0] hover:opacity-90 transition whitespace-nowrap shadow-2xs"
+                  className="group relative inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full text-[11px] font-semibold bg-gradient-to-r from-[#111827] to-[#334155] text-white border border-[#1E293B] dark:from-[#F8FAFC] dark:to-[#CBD5E1] dark:text-[#0F172A] dark:border-[#E2E8F0] hover:scale-105 active:scale-95 transition-all duration-200 whitespace-nowrap shadow-md"
                 >
-                  <Robot3DAvatar size={22} />
-                  <span>Ask AI</span>
+                  <span className="absolute -inset-0.5 rounded-full bg-gradient-to-r from-teal-400/35 via-sky-400/25 to-emerald-400/35 blur-[3px] opacity-60 group-hover:opacity-100 transition-opacity -z-10" />
+                  <span className="relative flex items-center justify-center group-hover:animate-bounce">
+                    <span className="absolute inset-0 rounded-full bg-teal-400/30 animate-ping" />
+                    <Robot3DAvatar size={24} />
+                  </span>
+                  <span>AI Assistant</span>
                 </button>
               )}
 
@@ -615,6 +739,72 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                       </Link>
                     );
                   })}
+
+                  {/* 移动端抽屉 Setting 下拉分组 */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSettingOpen((p) => !p)}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#475569] hover:bg-white hover:text-[#0F172A] transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Settings className="w-4 h-4 shrink-0" />
+                        <span>Setting</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                          settingOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {settingOpen && (
+                      <div className="mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5">
+                        {SETTING_NAV.map((item) => {
+                          const Icon = item.icon;
+                          const active = pathname === item.href;
+                          const allowed = canAccessPage(item.pageKey);
+                          if (!allowed) {
+                            return (
+                              <button
+                                key={item.href}
+                                type="button"
+                                onClick={() => {
+                                  setMobileMenuOpen(false);
+                                  showError(
+                                    'Page Access Restricted',
+                                    `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                                  );
+                                }}
+                                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8]"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="text-left break-words">{item.label}</span>
+                                </span>
+                                <Lock className="w-3 h-3 shrink-0" />
+                              </button>
+                            );
+                          }
+                          return (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              onClick={() => setMobileMenuOpen(false)}
+                              className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium ${getNavItemClasses(
+                                item,
+                                active
+                              )}`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <Icon className="w-3.5 h-3.5 shrink-0" />
+                                <span>{item.label}</span>
+                              </span>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {visibleAdminItems.length > 0 && (
