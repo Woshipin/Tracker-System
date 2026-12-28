@@ -16,8 +16,34 @@ import { LoadingButton } from '@/components/LoadingButton';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 
-const FRIEND_CATEGORIES = ['all', 'friend', 'family', 'colleague', 'classmate', 'roommate', 'business', 'other'];
+interface FriendCategoryOption {
+  id: string;
+  name: string;
+  is_system_default: boolean;
+}
 const FRIEND_STATUSES = ['all', 'active', 'inactive', 'pending'];
+const PHONE_COUNTRY_CODES = [
+  { code: '+60', label: '🇲🇾 +60' },
+  { code: '+65', label: '🇸🇬 +65' },
+  { code: '+86', label: '🇨🇳 +86' },
+  { code: '+62', label: '🇮🇩 +62' },
+  { code: '+66', label: '🇹🇭 +66' },
+  { code: '+1', label: '🇺🇸 +1' },
+  { code: '+44', label: '🇬🇧 +44' },
+  { code: '+61', label: '🇦🇺 +61' },
+  { code: '+81', label: '🇯🇵 +81' },
+  { code: '+82', label: '🇰🇷 +82' },
+];
+
+function splitPhoneValue(rawPhone = ''): { code: string; local: string } {
+  const clean = String(rawPhone || '').trim();
+  if (!clean) return { code: '+60', local: '' };
+  const matched = PHONE_COUNTRY_CODES.find((c) => clean.startsWith(c.code));
+  if (matched) {
+    return { code: matched.code, local: clean.slice(matched.code.length).trim() };
+  }
+  return { code: '+60', local: clean };
+}
 
 interface FriendRecord {
   id: string;
@@ -37,6 +63,7 @@ export default function FriendRecordsPage() {
 
   // 1. 列表、筛选与服务端分页状态
   const [friends, setFriends] = useState<FriendRecord[]>([]);
+  const [dbFriendCategories, setDbFriendCategories] = useState<FriendCategoryOption[]>([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, total_pages: 1 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -64,9 +91,16 @@ export default function FriendRecordsPage() {
     category: 'friend',
     status: 'active',
     email: '',
-    phone: '',
+    phoneCode: '+60',
+    phoneLocal: '',
     notes: '',
   });
+
+  useEffect(() => {
+    apiRequest<{ items: FriendCategoryOption[] }>('/master/categories?module=friend')
+      .then((res) => setDbFriendCategories(res.items || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -131,30 +165,37 @@ export default function FriendRecordsPage() {
   const openAdd = () => {
     setEditingId(null);
     setErrors({});
-    setForm({ friend_name: '', category: 'friend', status: 'active', email: '', phone: '', notes: '' });
+    setForm({
+      friend_name: '',
+      category: dbFriendCategories[0]?.name || 'friend',
+      status: 'active',
+      email: '',
+      phoneCode: '+60',
+      phoneLocal: '',
+      notes: '',
+    });
     setModalOpen(true);
   };
 
   const openEdit = (f: FriendRecord) => {
     setEditingId(f.id);
     setErrors({});
+    const parsedPhone = splitPhoneValue(f.phone);
     setForm({
       friend_name: formatLabel(f.friend_name),
       category: f.category,
       status: f.status,
       email: f.email || '',
-      phone: f.phone || '',
+      phoneCode: parsedPhone.code,
+      phoneLocal: parsedPhone.local,
       notes: f.notes || '',
     });
     setModalOpen(true);
   };
 
-  // 5. 红框表单验证
+  // 5. 红框表单验证（所有字段均允许为空；若填写了 Email 则校验格式）
   const validate = () => {
     const next: Record<string, string> = {};
-    if (!form.friend_name.trim()) next.friend_name = 'Friend Name Is Required.';
-    if (!form.category) next.category = 'Category Is Required.';
-    if (!form.status) next.status = 'Status Is Required.';
     if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       next.email = 'Please Enter A Valid Email.';
     }
@@ -168,12 +209,15 @@ export default function FriendRecordsPage() {
     if (saving || !validate()) return;
     setSaving(true);
     try {
+      const combinedPhone = form.phoneLocal.trim()
+        ? `${form.phoneCode} ${form.phoneLocal.trim()}`
+        : '';
       const payload = {
         friend_name: form.friend_name.trim().toLowerCase(),
-        category: form.category.toLowerCase(),
-        status: form.status.toLowerCase(),
+        category: (form.category || 'friend').toLowerCase(),
+        status: (form.status || 'active').toLowerCase(),
         email: form.email.trim().toLowerCase(),
-        phone: form.phone.trim(),
+        phone: combinedPhone,
         notes: form.notes.trim(),
       };
       if (editingId) {
@@ -252,9 +296,10 @@ export default function FriendRecordsPage() {
               }}
               className="ledger-input w-full sm:w-auto min-w-[145px] py-2 text-xs"
             >
-              {FRIEND_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  Category: {c === 'all' ? 'All' : formatLabel(c)}
+              <option value="all">Category: All</option>
+              {dbFriendCategories.map((c) => (
+                <option key={c.id} value={c.name}>
+                  Category: {formatLabel(c.name)}
                 </option>
               ))}
             </select>
@@ -447,7 +492,7 @@ export default function FriendRecordsPage() {
       >
         <form onSubmit={handleSave} noValidate className="space-y-3.5 text-xs">
           <div>
-            <label className="block font-semibold text-[#334155] mb-1">Friend Name *</label>
+            <label className="block font-semibold text-[#334155] mb-1">Friend Name (Optional)</label>
             <input
               type="text"
               value={form.friend_name}
@@ -469,9 +514,9 @@ export default function FriendRecordsPage() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="ledger-input"
               >
-                {FRIEND_CATEGORIES.filter((c) => c !== 'all').map((c) => (
-                  <option key={c} value={c}>
-                    {formatLabel(c)}
+                {dbFriendCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {formatLabel(c.name)}
                   </option>
                 ))}
               </select>
@@ -508,14 +553,33 @@ export default function FriendRecordsPage() {
             </div>
 
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Phone (Optional)</label>
-              <input
-                type="text"
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                placeholder="+60 12-345 6789"
-                className="ledger-input"
-              />
+              <label className="block font-semibold text-[#334155] mb-1">Phone Number (Optional)</label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={form.phoneCode}
+                  onChange={(e) => setForm({ ...form, phoneCode: e.target.value })}
+                  className="ledger-input w-[108px] shrink-0 py-2 text-xs"
+                >
+                  {PHONE_COUNTRY_CODES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  value={form.phoneLocal}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      phoneLocal: e.target.value.replace(/[^\d\s-]/g, '').slice(0, 16),
+                    })
+                  }
+                  placeholder="12-345 6789"
+                  className="ledger-input flex-1"
+                />
+              </div>
             </div>
           </div>
 

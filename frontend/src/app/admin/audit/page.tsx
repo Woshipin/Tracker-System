@@ -4,7 +4,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, Plus, Trash2 } from 'lucide-react';
+import { Eye, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -12,7 +12,6 @@ import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { FilterBar } from '@/components/FilterBar';
 import { PaginationBar } from '@/components/Pagination';
-import { LoadingButton } from '@/components/LoadingButton';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 
@@ -81,15 +80,10 @@ export default function AdminAuditPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // 2. View / Add Audit Note / Delete 弹窗状态
+  // 2. View / Delete 弹窗状态（审计日志仅支持查看与 SuperAdmin 删除，不支持新增/编辑）
   const [viewLog, setViewLog] = useState<any | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleting, setDeleting] = useState(false);
-
-  const [noteModalOpen, setNoteModalOpen] = useState(false);
-  const [noteForm, setNoteForm] = useState({ module: 'System', action: 'Note', target: '-', details: '' });
-  const [noteErrors, setNoteErrors] = useState<Record<string, string>>({});
-  const [savingNote, setSavingNote] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -102,7 +96,7 @@ export default function AdminAuditPage() {
   // 3. 分页查询审计日志
   const loadLogs = useCallback(
     async (showToast = false) => {
-      if (!canAccessPage('admin_audit')) {
+      if (!canAccessPage('admin_audit') || !isSuperAdmin) {
         setLoading(false);
         return;
       }
@@ -129,50 +123,14 @@ export default function AdminAuditPage() {
         setRefreshing(false);
       }
     },
-    [canAccessPage, page, debouncedSearch, moduleFilter, actionFilter, month, startDate, endDate, showError, showSuccess]
+    [canAccessPage, isSuperAdmin, page, debouncedSearch, moduleFilter, actionFilter, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {
     loadLogs(false);
   }, [loadLogs]);
 
-  // 4. 新增审计备注（带红框验证）
-  const handleSaveNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (savingNote) return;
-    const nextErr: Record<string, string> = {};
-    if (!noteForm.module.trim()) nextErr.module = 'Module Is Required.';
-    if (!noteForm.action.trim()) nextErr.action = 'Action Is Required.';
-    if (!noteForm.details.trim()) nextErr.details = 'Details Are Required.';
-    setNoteErrors(nextErr);
-    if (Object.keys(nextErr).length > 0) return;
-
-    setSavingNote(true);
-    try {
-      const res = await withMinDelay(
-        apiRequest('/audit-logs', {
-          method: 'POST',
-          body: {
-            module: noteForm.module.trim(),
-            action: noteForm.action.trim(),
-            target: noteForm.target.trim() || '-',
-            details: noteForm.details.trim(),
-          },
-        }),
-        300
-      );
-      showSuccess('Audit Note Recorded', res.message);
-      setNoteModalOpen(false);
-      setNoteForm({ module: 'System', action: 'Note', target: '-', details: '' });
-      await loadLogs(false);
-    } catch (err: any) {
-      showError('Create Note Failed', err.message);
-    } finally {
-      setSavingNote(false);
-    }
-  };
-
-  // 5. 删除审计日志
+  // 4. 删除审计日志（仅限 SuperAdmin）
   const handleConfirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
@@ -248,19 +206,6 @@ export default function AdminAuditPage() {
           }}
           onRefresh={() => loadLogs(true)}
           refreshing={refreshing}
-          bottomLeftSlot={
-            <button
-              type="button"
-              onClick={() => {
-                setNoteErrors({});
-                setNoteModalOpen(true);
-              }}
-              className="btn-primary py-2 text-xs"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Audit Note</span>
-            </button>
-          }
         />
 
         {/* 与 Saas-Frontend SuperAdmin Audit Logs 完全一致的 8 列表格（且不截断文字） */}
@@ -417,76 +362,6 @@ export default function AdminAuditPage() {
             </div>
           </div>
         )}
-      </Modal>
-
-      {/* 新增审计备注居中弹窗 */}
-      <Modal
-        open={noteModalOpen}
-        onClose={() => setNoteModalOpen(false)}
-        title="Add Audit Note"
-        maxWidthClass="max-w-md"
-      >
-        <form onSubmit={handleSaveNote} noValidate className="space-y-3.5 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">Module *</label>
-              <input
-                type="text"
-                value={noteForm.module}
-                onChange={(e) => {
-                  setNoteForm({ ...noteForm, module: e.target.value });
-                  setNoteErrors((p) => ({ ...p, module: '' }));
-                }}
-                className={`ledger-input ${noteErrors.module ? 'ledger-input-error' : ''}`}
-              />
-              {noteErrors.module && <span className="field-error-text">{noteErrors.module}</span>}
-            </div>
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">Action *</label>
-              <input
-                type="text"
-                value={noteForm.action}
-                onChange={(e) => {
-                  setNoteForm({ ...noteForm, action: e.target.value });
-                  setNoteErrors((p) => ({ ...p, action: '' }));
-                }}
-                className={`ledger-input ${noteErrors.action ? 'ledger-input-error' : ''}`}
-              />
-              {noteErrors.action && <span className="field-error-text">{noteErrors.action}</span>}
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold text-[#334155] mb-1">Target</label>
-            <input
-              type="text"
-              value={noteForm.target}
-              onChange={(e) => setNoteForm({ ...noteForm, target: e.target.value })}
-              className="ledger-input"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-[#334155] mb-1">Details *</label>
-            <textarea
-              rows={3}
-              value={noteForm.details}
-              onChange={(e) => {
-                setNoteForm({ ...noteForm, details: e.target.value });
-                setNoteErrors((p) => ({ ...p, details: '' }));
-              }}
-              placeholder="Enter Audit Note Details..."
-              className={`ledger-input ${noteErrors.details ? 'ledger-input-error' : ''}`}
-            />
-            {noteErrors.details && <span className="field-error-text">{noteErrors.details}</span>}
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setNoteModalOpen(false)} className="btn-secondary text-xs py-2">
-              Cancel
-            </button>
-            <LoadingButton type="submit" loading={savingNote} loadingText="Saving..." className="text-xs py-2">
-              Save Audit Note
-            </LoadingButton>
-          </div>
-        </form>
       </Modal>
 
       <ConfirmDeleteModal

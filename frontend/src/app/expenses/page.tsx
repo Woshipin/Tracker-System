@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatLabel, formatTime } from '@/lib/format';
+import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -16,49 +16,46 @@ import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 import { VoiceQuickLogModal } from '@/components/VoiceQuickLogModal';
+import { FriendMultiSelect, FriendOptionItem } from '@/components/FriendMultiSelect';
 
-const CURRENCIES = ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD', 'IDR'];
-const LHDN_TAGS = [
-  { value: 'none', label: 'None (Non-Deductible)' },
-  { value: 'lifestyle', label: 'LHDN: Lifestyle (Books, Tech, Internet · Cap RM 2,500)' },
-  { value: 'sports_equipment', label: 'LHDN: Sports Equipment & Gym (Cap RM 1,000)' },
-  { value: 'medical', label: 'LHDN: Medical & Health Checkup (Cap RM 10,000)' },
-  { value: 'education', label: 'LHDN: Education & Upskilling (Cap RM 7,000)' },
-  { value: 'ev_charging', label: 'LHDN: EV Charging Facilities (Cap RM 2,500)' },
-  { value: 'childcare', label: 'LHDN: Childcare / Kindergarten (Cap RM 3,000)' },
-  { value: 'insurance_epf', label: 'LHDN: Insurance & EPF (Cap RM 7,000)' },
-  { value: 'parents_medical', label: 'LHDN: Parents Medical Care (Cap RM 8,000)' },
-  { value: 'domestic_tourism', label: 'LHDN: Domestic Tourism (Cap RM 1,000)' },
-  { value: 'sspn_savings', label: 'LHDN: SSPN Education Savings (Cap RM 8,000)' },
-];
-
-const CATEGORIES = [
-  'all',
-  'dining',
-  'groceries',
-  'transport',
-  'utilities',
-  'shopping',
-  'health',
-  'entertainment',
-  'travel',
-  'education',
-  'other',
-];
-
-const PAYMENT_METHODS = ['cash', 'card', 'duitnow', 'bank_transfer', 'e_wallet', 'other'];
+interface CategoryOption {
+  id: string;
+  name: string;
+  is_system_default: boolean;
+}
+interface PaymentMethodOption {
+  id: string;
+  name: string;
+  is_system_default: boolean;
+}
+interface CurrencyOption {
+  id: string;
+  code: string;
+  name: string;
+  symbol: string;
+  is_system_default: boolean;
+}
+interface LhdnTagOption {
+  id: string;
+  tag_key: string;
+  label: string;
+  annual_cap_myr: number;
+  is_system_default: boolean;
+}
 
 interface ExpenseLineItem {
   id?: string;
+  expense_id?: string;
   items_name: string;
-  quantity: number;
-  original_price: number;
-  tax: number;
+  quantity: number | string;
+  original_price: number | string;
+  tax: number | string;
   total_price: number;
 }
 
 interface ExpenseRecord {
   id: string;
+  user_id?: string;
   items_name: string;
   category: string;
   date: string;
@@ -67,12 +64,14 @@ interface ExpenseRecord {
   total_tax: number;
   total_price: number;
   payment_method: string;
-  source: string;
+  entry_source: string;
   currency: string;
   exchange_rate?: number;
   base_amount_myr?: number;
   tax_relief_category?: string;
   notes: string;
+  created_at?: string;
+  updated_at?: string;
   items_line: ExpenseLineItem[];
 }
 
@@ -98,6 +97,12 @@ export default function ExpensesPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
 
+  // 1b. 来自数据库的字典下拉数据（Category、Payment Method、Currency、LHDN Tag）
+  const [dbCategories, setDbCategories] = useState<CategoryOption[]>([]);
+  const [dbPaymentMethods, setDbPaymentMethods] = useState<PaymentMethodOption[]>([]);
+  const [dbCurrencies, setDbCurrencies] = useState<CurrencyOption[]>([]);
+  const [dbLhdnTags, setDbLhdnTags] = useState<LhdnTagOption[]>([]);
+
   // 2. 筛选条件（搜索防抖 300ms）
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -114,8 +119,8 @@ export default function ExpensesPage() {
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>({});
   const [splitPaymentMethod, setSplitPaymentMethod] = useState('duitnow');
   const [friendOptions, setFriendOptions] = useState<FriendOption[]>([]);
-  const [friendSearchQuery, setFriendSearchQuery] = useState('');
-  const [selectedFriendKey, setSelectedFriendKey] = useState('');
+  const [selectedFriends, setSelectedFriends] = useState<FriendOptionItem[]>([]);
+  const [includeOwnerInSplit, setIncludeOwnerInSplit] = useState(false);
   const [splitErrors, setSplitErrors] = useState<Record<string, string>>({});
   const [tagging, setTagging] = useState(false);
 
@@ -133,7 +138,7 @@ export default function ExpensesPage() {
     date: new Date().toISOString().slice(0, 10),
     time: nowTimeStr(),
     payment_method: 'card',
-    source: 'manual',
+    entry_source: 'manual',
     currency: 'MYR',
     tax_relief_category: 'none',
     original_total_price: '',
@@ -144,6 +149,28 @@ export default function ExpensesPage() {
       { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
     ] as ExpenseLineItem[],
   });
+
+  // 2b. 从数据库加载 5 大下拉字典选项
+  const loadMasterOptions = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        categories: CategoryOption[];
+        payment_methods: PaymentMethodOption[];
+        currencies: CurrencyOption[];
+        lhdn_tax_tags: LhdnTagOption[];
+      }>('/master/expense-options');
+      setDbCategories(res.categories || []);
+      setDbPaymentMethods(res.payment_methods || []);
+      setDbCurrencies(res.currencies || []);
+      setDbLhdnTags(res.lhdn_tax_tags || []);
+    } catch {
+      // 忽略静默异常
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMasterOptions();
+  }, [loadMasterOptions]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -265,18 +292,18 @@ export default function ExpensesPage() {
     setFormErrors({});
     setForm({
       items_name: '',
-      category: 'dining',
+      category: dbCategories[0]?.name || 'dining',
       date: new Date().toISOString().slice(0, 10),
       time: nowTimeStr(),
-      payment_method: 'card',
-      source: 'manual',
-      currency: user?.currency || 'MYR',
-      tax_relief_category: 'none',
+      payment_method: dbPaymentMethods[0]?.name || 'cash',
+      entry_source: 'manual',
+      currency: user?.currency || dbCurrencies[0]?.code || 'MYR',
+      tax_relief_category: dbLhdnTags[0]?.tag_key || 'none',
       original_total_price: '',
-      total_tax: '0',
+      total_tax: '',
       total_price: '',
       notes: '',
-      items_line: [{ items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 }],
+      items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
   };
@@ -290,7 +317,7 @@ export default function ExpensesPage() {
       date: exp.date,
       time: exp.time || nowTimeStr(),
       payment_method: exp.payment_method || 'cash',
-      source: exp.source || 'manual',
+      entry_source: exp.entry_source || 'manual',
       currency: exp.currency || 'MYR',
       tax_relief_category: exp.tax_relief_category || 'none',
       original_total_price: String(exp.original_total_price),
@@ -299,22 +326,29 @@ export default function ExpensesPage() {
       notes: exp.notes || '',
       items_line:
         exp.items_line.length > 0
-          ? exp.items_line.map((it) => ({ ...it, items_name: formatLabel(it.items_name) }))
-          : [{ items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 }],
+          ? exp.items_line.map((it) => ({
+              ...it,
+              quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+              items_name: formatLabel(it.items_name),
+            }))
+          : [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
   };
 
-  // 8. 更新单行 Items Line 并自动重算单行总价
+  // 8. 更新单行 Items Line 并自动重算单行总价（允许输入过程中清空 0，提交时转为数字）
   const updateFormItem = (idx: number, key: keyof ExpenseLineItem, val: string) => {
     setForm((prev) => {
       const next = [...prev.items_line];
       const item = { ...next[idx] };
       if (key === 'items_name') item.items_name = val;
-      if (key === 'quantity') item.quantity = Number(val) || 0;
-      if (key === 'original_price') item.original_price = Number(val) || 0;
-      if (key === 'tax') item.tax = Number(val) || 0;
-      item.total_price = Number((item.quantity * item.original_price + item.tax).toFixed(2));
+      if (key === 'quantity') item.quantity = val;
+      if (key === 'original_price') item.original_price = val;
+      if (key === 'tax') item.tax = val;
+      const qtyNum = Math.max(0, Number(item.quantity || 0));
+      const origNum = Number(item.original_price || 0);
+      const taxNum = Number(item.tax || 0);
+      item.total_price = Number((qtyNum * origNum + taxNum).toFixed(2));
       next[idx] = item;
       return { ...prev, items_line: next };
     });
@@ -324,15 +358,19 @@ export default function ExpensesPage() {
   const validItemsPreview = form.items_line.filter((it) => it.items_name.trim().length > 0);
   const computedOriginalTotal =
     validItemsPreview.length > 0
-      ? Number(validItemsPreview.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2))
+      ? Number(
+          validItemsPreview
+            .reduce((s, it) => s + Number(it.quantity || 0) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
       : Number(form.original_total_price || 0);
   const computedTaxTotal =
     validItemsPreview.length > 0
-      ? Number(validItemsPreview.reduce((s, it) => s + it.tax, 0).toFixed(2))
+      ? Number(validItemsPreview.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2))
       : Number(form.total_tax || 0);
   const computedGrandTotal =
     validItemsPreview.length > 0
-      ? Number(validItemsPreview.reduce((s, it) => s + it.total_price, 0).toFixed(2))
+      ? Number(validItemsPreview.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2))
       : Number((computedOriginalTotal + computedTaxTotal).toFixed(2));
 
   // 9. 表单红框验证
@@ -347,9 +385,11 @@ export default function ExpensesPage() {
       if (!form.original_total_price || Number(form.original_total_price) <= 0) {
         next.original_total_price = 'Enter A Positive Original Total Price Or Add Line Items.';
       }
-      if (Number(form.total_tax) < 0) next.total_tax = 'Tax Cannot Be Negative.';
+      if (Number(form.total_tax || 0) < 0) next.total_tax = 'Tax Cannot Be Negative.';
     } else {
-      const badRow = validItemsPreview.find((it) => it.quantity <= 0 || it.original_price < 0 || it.tax < 0);
+      const badRow = validItemsPreview.find(
+        (it) => Number(it.quantity || 0) <= 0 || Number(it.original_price || 0) < 0 || Number(it.tax || 0) < 0
+      );
       if (badRow) {
         next.items_line = 'Each Line Item Must Have Quantity > 0 And Non-Negative Price/Tax.';
       }
@@ -371,7 +411,7 @@ export default function ExpensesPage() {
         date: form.date,
         time: form.time,
         payment_method: form.payment_method.toLowerCase(),
-        source: form.source.toLowerCase(),
+        entry_source: (form.entry_source || 'manual').toLowerCase(),
         currency: form.currency || 'MYR',
         tax_relief_category: form.tax_relief_category || 'none',
         original_total_price: computedOriginalTotal,
@@ -380,10 +420,10 @@ export default function ExpensesPage() {
         notes: form.notes.trim().toLowerCase(),
         items_line: validItemsPreview.map((it) => ({
           items_name: it.items_name.trim().toLowerCase(),
-          quantity: it.quantity,
-          original_price: it.original_price,
-          tax: it.tax,
-          total_price: it.total_price,
+          quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+          original_price: Number(it.original_price || 0),
+          tax: Number(it.tax || 0),
+          total_price: Number(it.total_price || 0),
         })),
       };
 
@@ -430,8 +470,8 @@ export default function ExpensesPage() {
       if (it.id) init[it.id] = false;
     });
     setCheckedItemIds(init);
-    setFriendSearchQuery('');
-    setSelectedFriendKey('');
+    setSelectedFriends([]);
+    setIncludeOwnerInSplit(false);
     setSplitPaymentMethod(exp.payment_method || 'duitnow');
     setSplitErrors({});
     loadFriendOptions('');
@@ -452,23 +492,37 @@ export default function ExpensesPage() {
     }
     const picked = splitExpense.items_line.filter((it) => it.id && checkedItemIds[it.id]);
     return {
-      orig: Number(picked.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2)),
-      tax: Number(picked.reduce((s, it) => s + it.tax, 0).toFixed(2)),
-      total: Number(picked.reduce((s, it) => s + it.total_price, 0).toFixed(2)),
+      orig: Number(picked.reduce((s, it) => s + Number(it.quantity || 0) * Number(it.original_price || 0), 0).toFixed(2)),
+      tax: Number(picked.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2)),
+      total: Number(picked.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2)),
     };
   })();
+
+  const splitDivisor = Math.max(1, selectedFriends.length + (includeOwnerInSplit ? 1 : 0));
+  const perFriendShareTotals = {
+    orig: Number((splitPreviewTotals.orig / splitDivisor).toFixed(2)),
+    tax: Number((splitPreviewTotals.tax / splitDivisor).toFixed(2)),
+    total: Number((splitPreviewTotals.total / splitDivisor).toFixed(2)),
+  };
 
   const handleTagFriend = async () => {
     if (!splitExpense || tagging) return;
     const nextErr: Record<string, string> = {};
-    if (!selectedFriendKey) nextErr.friend = 'Please Select A Friend Account Or Friend Record.';
+    if (selectedFriends.length === 0) nextErr.friend = 'Please Select At Least One Friend Account Or Friend Record.';
     if (splitMode === 'items' && selectedIds.length === 0) {
       nextErr.items = 'Select At Least One Line Item Or Switch To Full Expense Mode.';
     }
     setSplitErrors(nextErr);
     if (Object.keys(nextErr).length > 0) return;
 
-    const [kind, id] = selectedFriendKey.split(':');
+    const friendsPayload = selectedFriends.map((f) => {
+      const [kind, id] = f.id.split(':');
+      return {
+        friend_user_id: kind === 'user' ? id : null,
+        friend_record_id: kind === 'record' ? id : null,
+      };
+    });
+
     setTagging(true);
     try {
       const res = await withMinDelay(
@@ -476,8 +530,8 @@ export default function ExpensesPage() {
           method: 'POST',
           body: {
             expense_id: splitExpense.id,
-            friend_user_id: kind === 'user' ? id : null,
-            friend_record_id: kind === 'record' ? id : null,
+            friends: friendsPayload,
+            split_divisor: splitDivisor,
             split_mode: splitMode,
             selected_item_ids: splitMode === 'items' ? selectedIds : [],
             payment_method: splitPaymentMethod,
@@ -531,7 +585,10 @@ export default function ExpensesPage() {
             setPage(1);
           }}
           statusLabel="Category"
-          statusOptions={CATEGORIES.map((c) => ({ value: c, label: c === 'all' ? 'All' : formatLabel(c) }))}
+          statusOptions={[
+            { value: 'all', label: 'All' },
+            ...dbCategories.map((c) => ({ value: c.name, label: formatLabel(c.name) })),
+          ]}
           onReset={() => {
             setSearch('');
             setCategory('all');
@@ -597,7 +654,7 @@ export default function ExpensesPage() {
                       <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Total Price</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Time</th>
                       <th className="px-4 py-3 font-semibold whitespace-nowrap">Payment Method</th>
-                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Source</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Entry Source</th>
                       <th className="px-4 py-3 font-semibold text-right whitespace-nowrap sticky-action-th">Actions</th>
                     </tr>
                   </thead>
@@ -658,7 +715,7 @@ export default function ExpensesPage() {
                             {formatLabel(exp.payment_method)}
                           </td>
                           <td className="px-4 py-3 text-[#475569] whitespace-nowrap">
-                            {formatLabel(exp.source)}
+                            {formatLabel(exp.entry_source)}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap sticky-action-td">
                             <div className="inline-flex items-center gap-1.5">
@@ -726,12 +783,16 @@ export default function ExpensesPage() {
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
               <div className="flex justify-between gap-2">
-                <span className="text-[#64748B]">Items Name</span>
+                <span className="text-[#64748B]">Item Name</span>
                 <span className="font-bold text-[#0F172A]">{formatLabel(viewExpense.items_name)}</span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Category</span>
                 <span className="font-semibold">{formatLabel(viewExpense.category)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Payment Method</span>
+                <span>{formatLabel(viewExpense.payment_method)}</span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Date</span>
@@ -742,12 +803,38 @@ export default function ExpensesPage() {
                 <span className="tabular-nums">{formatTime(viewExpense.time)}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64748B]">Payment Method</span>
-                <span>{formatLabel(viewExpense.payment_method)}</span>
+                <span className="text-[#64748B]">Currency</span>
+                <span className="font-semibold">{viewExpense.currency || 'MYR'}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64748B]">Source</span>
-                <span>{formatLabel(viewExpense.source)}</span>
+                <span className="text-[#64748B]">Exchange Rate</span>
+                <span className="tabular-nums">{Number(viewExpense.exchange_rate ?? 1).toFixed(6)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Base Amount (MYR)</span>
+                <span className="tabular-nums font-semibold">
+                  RM {Number(viewExpense.base_amount_myr ?? viewExpense.total_price ?? 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Malaysia LHDN Tax Relief Tag</span>
+                <span>{formatLabel(viewExpense.tax_relief_category || 'none')}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Entry Source</span>
+                <span>{formatLabel(viewExpense.entry_source)}</span>
+              </div>
+              <div className="flex justify-between gap-2 sm:col-span-2">
+                <span className="text-[#64748B]">Notes</span>
+                <span className="text-right break-words">{viewExpense.notes ? viewExpense.notes : '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Created At</span>
+                <span className="tabular-nums">{viewExpense.created_at ? formatDateTime(viewExpense.created_at) : '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Updated At</span>
+                <span className="tabular-nums">{viewExpense.updated_at ? formatDateTime(viewExpense.updated_at) : '—'}</span>
               </div>
             </div>
 
@@ -905,7 +992,10 @@ export default function ExpensesPage() {
             )}
             {splitErrors.items && <span className="field-error-text">{splitErrors.items}</span>}
 
-            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-1.5">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">
+                Original Unsplit Price (未平分原价)
+              </div>
               <div className="flex justify-between text-[#64748B]">
                 <span>Original Total Price</span>
                 <span className="tabular-nums">{formatCurrency(splitPreviewTotals.orig, splitExpense.currency)}</span>
@@ -914,54 +1004,71 @@ export default function ExpensesPage() {
                 <span>Total Tax</span>
                 <span className="tabular-nums">{formatCurrency(splitPreviewTotals.tax, splitExpense.currency)}</span>
               </div>
-              <div className="flex justify-between font-bold text-sm pt-2 border-t border-[#E2E8F0]">
-                <span>Total Price To Split</span>
+              <div className="flex justify-between font-bold text-sm pt-1.5 border-t border-[#E2E8F0] dark:border-[#1E293B]">
+                <span>Original Total</span>
                 <span className="tabular-nums">{formatCurrency(splitPreviewTotals.total, splitExpense.currency)}</span>
               </div>
+
+              {splitDivisor > 1 && (
+                <div className="mt-2 pt-2 border-t border-dashed border-[#CBD5E1] dark:border-[#334155] space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#059669] dark:text-[#34D399]">
+                    <span>Equal Split (÷ {splitDivisor} People)</span>
+                    <span>Each Friend Pays</span>
+                  </div>
+                  <div className="flex justify-between text-[#64748B]">
+                    <span>Per-Friend Original / Tax</span>
+                    <span className="tabular-nums">
+                      {formatCurrency(perFriendShareTotals.orig, splitExpense.currency)} + {formatCurrency(perFriendShareTotals.tax, splitExpense.currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-bold text-sm text-[#059669] dark:text-[#34D399]">
+                    <span>Per-Friend Split Total</span>
+                    <span className="tabular-nums">{formatCurrency(perFriendShareTotals.total, splitExpense.currency)}</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">Select Friend</label>
-                <input
-                  type="text"
-                  value={friendSearchQuery}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFriendSearchQuery(val);
-                    loadFriendOptions(val);
-                  }}
-                  placeholder="Search registered email/username (2+ chars)..."
-                  className="ledger-input py-1.5 text-xs mb-1.5"
-                />
-                <select
-                  value={selectedFriendKey}
-                  onChange={(e) => {
-                    setSelectedFriendKey(e.target.value);
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  Select Friend(s) — Search &amp; Multi-Select
+                </label>
+                <FriendMultiSelect
+                  options={friendOptions}
+                  selected={selectedFriends}
+                  onChange={(next) => {
+                    setSelectedFriends(next);
                     setSplitErrors((p) => ({ ...p, friend: '' }));
                   }}
-                  className={`ledger-input py-2 text-xs ${splitErrors.friend ? 'ledger-input-error' : ''}`}
-                >
-                  <option value="">— Choose Friend —</option>
-                  {friendOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  onSearchQueryChange={(val) => loadFriendOptions(val)}
+                  hasError={Boolean(splitErrors.friend)}
+                />
                 {splitErrors.friend && <span className="field-error-text">{splitErrors.friend}</span>}
+
+                <label className="mt-2 inline-flex items-center gap-2 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeOwnerInSplit}
+                    onChange={(e) => setIncludeOwnerInSplit(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#111827] rounded"
+                  />
+                  <span>
+                    Include me in equal split (Total {splitDivisor} {splitDivisor === 1 ? 'person' : 'people'} — auto-divides price equally while keeping original price)
+                  </span>
+                </label>
               </div>
 
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">Payment Method</label>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Payment Method</label>
                 <select
                   value={splitPaymentMethod}
                   onChange={(e) => setSplitPaymentMethod(e.target.value)}
                   className="ledger-input py-2 text-xs"
                 >
-                  {PAYMENT_METHODS.map((pm) => (
-                    <option key={pm} value={pm}>
-                      {formatLabel(pm)}
+                  {dbPaymentMethods.map((pm) => (
+                    <option key={pm.id} value={pm.name}>
+                      {formatLabel(pm.name)}
                     </option>
                   ))}
                 </select>
@@ -979,7 +1086,9 @@ export default function ExpensesPage() {
                 onClick={handleTagFriend}
                 className="text-xs py-2"
               >
-                Tag Friend ({formatCurrency(splitPreviewTotals.total, splitExpense.currency)})
+                {selectedFriends.length > 1
+                  ? `Tag ${selectedFriends.length} Friends (${formatCurrency(perFriendShareTotals.total, splitExpense.currency)} each)`
+                  : `Tag Friend (${formatCurrency(perFriendShareTotals.total, splitExpense.currency)})`}
               </LoadingButton>
             </div>
           </div>
@@ -1017,9 +1126,9 @@ export default function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="ledger-input"
               >
-                {CATEGORIES.filter((c) => c !== 'all').map((c) => (
-                  <option key={c} value={c}>
-                    {formatLabel(c)}
+                {dbCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {formatLabel(c.name)}
                   </option>
                 ))}
               </select>
@@ -1032,9 +1141,9 @@ export default function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
                 className={`ledger-input ${formErrors.payment_method ? 'ledger-input-error' : ''}`}
               >
-                {PAYMENT_METHODS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {formatLabel(pm)}
+                {dbPaymentMethods.map((pm) => (
+                  <option key={pm.id} value={pm.name}>
+                    {formatLabel(pm.name)}
                   </option>
                 ))}
               </select>
@@ -1070,35 +1179,21 @@ export default function ExpensesPage() {
             </div>
 
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Source</label>
-              <select
-                value={form.source}
-                onChange={(e) => setForm({ ...form, source: e.target.value })}
-                className="ledger-input"
-              >
-                <option value="manual">Manual</option>
-                <option value="ai_scan">AI Scan</option>
-                <option value="voice_whatsapp">Voice / WhatsApp</option>
-                <option value="recurring">Recurring</option>
-              </select>
-            </div>
-
-            <div>
               <label className="block font-semibold text-[#334155] mb-1">Currency (Live FX)</label>
               <select
                 value={form.currency}
                 onChange={(e) => setForm({ ...form, currency: e.target.value })}
                 className="ledger-input"
               >
-                {CURRENCIES.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
+                {dbCurrencies.map((c) => (
+                  <option key={c.id} value={c.code}>
+                    {c.code}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-3">
               <label className="block font-semibold text-[#334155] mb-1">
                 Malaysia LHDN Tax Relief Tag
               </label>
@@ -1107,9 +1202,11 @@ export default function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, tax_relief_category: e.target.value })}
                 className="ledger-input"
               >
-                {LHDN_TAGS.map((tag) => (
-                  <option key={tag.value} value={tag.value}>
-                    {tag.label}
+                {dbLhdnTags.map((tag) => (
+                  <option key={tag.id} value={tag.tag_key}>
+                    {tag.annual_cap_myr > 0
+                      ? `LHDN: ${tag.label} (Cap RM ${Number(tag.annual_cap_myr).toLocaleString()})`
+                      : tag.label}
                   </option>
                 ))}
               </select>
@@ -1129,7 +1226,7 @@ export default function ExpensesPage() {
                     ...p,
                     items_line: [
                       ...p.items_line,
-                      { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
+                      { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
                     ],
                   }))
                 }
@@ -1157,7 +1254,8 @@ export default function ExpensesPage() {
                     <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Quantity</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="1"
+                      min="1"
                       value={it.quantity}
                       onChange={(e) => updateFormItem(idx, 'quantity', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -1168,6 +1266,7 @@ export default function ExpensesPage() {
                     <input
                       type="number"
                       step="0.01"
+                      placeholder="0.00"
                       value={it.original_price}
                       onChange={(e) => updateFormItem(idx, 'original_price', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -1178,6 +1277,7 @@ export default function ExpensesPage() {
                     <input
                       type="number"
                       step="0.01"
+                      placeholder="0.00"
                       value={it.tax}
                       onChange={(e) => updateFormItem(idx, 'tax', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -1314,7 +1414,7 @@ export default function ExpensesPage() {
             date: parsed.date || new Date().toISOString().slice(0, 10),
             time: parsed.time || nowTimeStr(),
             payment_method: parsed.payment_method || 'duitnow',
-            source: 'voice_whatsapp',
+            entry_source: 'voice_whatsapp',
             currency: parsed.currency || 'MYR',
             tax_relief_category: parsed.tax_relief_category || 'none',
             original_total_price: String(parsed.original_total_price || parsed.total_price || ''),

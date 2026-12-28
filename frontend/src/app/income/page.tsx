@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Plus, Pencil, Trash2, Eye } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatLabel, formatTime } from '@/lib/format';
+import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -16,25 +16,18 @@ import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 
-const INCOME_CATEGORIES = [
-  'all',
-  'salary',
-  'sales',
-  'freelance',
-  'business',
-  'investment',
-  'rental',
-  'bonus',
-  'refund',
-  'other',
-];
+interface IncomeCategoryOption {
+  id: string;
+  name: string;
+  is_system_default: boolean;
+}
 
 interface IncomeLineItem {
   id?: string;
   items_name: string;
-  quantity: number;
-  original_price: number;
-  tax: number;
+  quantity: number | string;
+  original_price: number | string;
+  tax: number | string;
   total_price: number;
 }
 
@@ -48,9 +41,14 @@ interface IncomeRecord {
   original_total_price: number;
   total_tax: number;
   total_amount: number;
-  source: string;
+  source?: string;
+  entry_source?: string;
   currency: string;
+  exchange_rate?: number;
+  base_amount_myr?: number;
   notes: string;
+  created_at?: string;
+  updated_at?: string;
   items_line: IncomeLineItem[];
 }
 
@@ -65,6 +63,7 @@ export default function IncomePage() {
 
   // 1. 列表与服务端分页状态
   const [records, setRecords] = useState<IncomeRecord[]>([]);
+  const [dbIncomeCategories, setDbIncomeCategories] = useState<IncomeCategoryOption[]>([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, total_pages: 1 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,6 +97,12 @@ export default function IncomePage() {
       { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
     ] as IncomeLineItem[],
   });
+
+  useEffect(() => {
+    apiRequest<{ items: IncomeCategoryOption[] }>('/master/categories?module=income')
+      .then((res) => setDbIncomeCategories(res.items || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -194,7 +199,7 @@ export default function IncomePage() {
       time: nowTimeStr(),
       total_amount: '',
       notes: '',
-      items_line: [{ items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 }],
+      items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
   };
@@ -213,21 +218,24 @@ export default function IncomePage() {
       items_line:
         r.items_line.length > 0
           ? r.items_line.map((it) => ({ ...it, items_name: formatLabel(it.items_name) }))
-          : [{ items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 }],
+          : [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
   };
 
-  // 5. 更新明细行并自动计算总价
+  // 5. 更新明细行并自动计算总价（允许输入过程中删除 0）
   const updateItem = (idx: number, key: keyof IncomeLineItem, val: string) => {
     setForm((prev) => {
       const next = [...prev.items_line];
       const item = { ...next[idx] };
       if (key === 'items_name') item.items_name = val;
-      if (key === 'quantity') item.quantity = Number(val) || 0;
-      if (key === 'original_price') item.original_price = Number(val) || 0;
-      if (key === 'tax') item.tax = Number(val) || 0;
-      item.total_price = Number((item.quantity * item.original_price + item.tax).toFixed(2));
+      if (key === 'quantity') item.quantity = val;
+      if (key === 'original_price') item.original_price = val;
+      if (key === 'tax') item.tax = val;
+      const qtyNum = Math.max(0, Number(item.quantity || 0));
+      const origNum = Number(item.original_price || 0);
+      const taxNum = Number(item.tax || 0);
+      item.total_price = Number((qtyNum * origNum + taxNum).toFixed(2));
       next[idx] = item;
       return { ...prev, items_line: next };
     });
@@ -235,9 +243,11 @@ export default function IncomePage() {
   };
 
   const validItems = form.items_line.filter((it) => it.items_name.trim().length > 0);
-  const itemsOriginalSum = Number(validItems.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2));
-  const itemsTaxSum = Number(validItems.reduce((s, it) => s + it.tax, 0).toFixed(2));
-  const itemsGrandTotal = Number(validItems.reduce((s, it) => s + it.total_price, 0).toFixed(2));
+  const itemsOriginalSum = Number(
+    validItems.reduce((s, it) => s + Number(it.quantity || 0) * Number(it.original_price || 0), 0).toFixed(2)
+  );
+  const itemsTaxSum = Number(validItems.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2));
+  const itemsGrandTotal = Number(validItems.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2));
 
   // 6. 表单红框验证
   const validate = () => {
@@ -248,7 +258,11 @@ export default function IncomePage() {
     if (validItems.length === 0 && (!form.total_amount || Number(form.total_amount) <= 0)) {
       next.total_amount = 'Enter A Positive Total Amount Or Add At Least One Line Item.';
     }
-    if (validItems.some((it) => it.quantity <= 0 || it.original_price < 0 || it.tax < 0)) {
+    if (
+      validItems.some(
+        (it) => Number(it.quantity || 0) <= 0 || Number(it.original_price || 0) < 0 || Number(it.tax || 0) < 0
+      )
+    ) {
       next.items_line = 'Each Line Item Must Have Quantity > 0 And Non-Negative Price/Tax.';
     }
     setErrors(next);
@@ -273,10 +287,10 @@ export default function IncomePage() {
         notes: form.notes.trim().toLowerCase(),
         items_line: validItems.map((it) => ({
           items_name: it.items_name.trim().toLowerCase(),
-          quantity: it.quantity,
-          original_price: it.original_price,
-          tax: it.tax,
-          total_price: it.total_price,
+          quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+          original_price: Number(it.original_price || 0),
+          tax: Number(it.tax || 0),
+          total_price: Number(it.total_price || 0),
         })),
       };
 
@@ -348,10 +362,10 @@ export default function IncomePage() {
             setPage(1);
           }}
           statusLabel="Category"
-          statusOptions={INCOME_CATEGORIES.map((c) => ({
-            value: c,
-            label: c === 'all' ? 'All' : formatLabel(c),
-          }))}
+          statusOptions={[
+            { value: 'all', label: 'All' },
+            ...dbIncomeCategories.map((c) => ({ value: c.name, label: formatLabel(c.name) })),
+          ]}
           onReset={() => {
             setSearch('');
             setCategory('all');
@@ -518,10 +532,54 @@ export default function IncomePage() {
                 <span className="font-mono">{viewRecord.reference ? viewRecord.reference.toUpperCase() : '—'}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64748B]">Date &amp; Time</span>
-                <span className="tabular-nums">
-                  {formatDate(viewRecord.date)} · {formatTime(viewRecord.time)}
+                <span className="text-[#64748B]">Date</span>
+                <span className="tabular-nums">{formatDate(viewRecord.date)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Time</span>
+                <span className="tabular-nums">{formatTime(viewRecord.time)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Currency</span>
+                <span className="font-semibold">{viewRecord.currency || 'MYR'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Exchange Rate</span>
+                <span className="tabular-nums">{Number(viewRecord.exchange_rate ?? 1).toFixed(6)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Base Amount (MYR)</span>
+                <span className="tabular-nums font-semibold">
+                  RM {Number(viewRecord.base_amount_myr ?? viewRecord.total_amount ?? 0).toFixed(2)}
                 </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Original Total Price</span>
+                <span className="tabular-nums">
+                  {formatCurrency(viewRecord.original_total_price, viewRecord.currency)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Total Tax</span>
+                <span className="tabular-nums">
+                  {formatCurrency(viewRecord.total_tax, viewRecord.currency)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Entry Source</span>
+                <span>{formatLabel(viewRecord.entry_source || viewRecord.source || 'manual')}</span>
+              </div>
+              <div className="flex justify-between gap-2 sm:col-span-2">
+                <span className="text-[#64748B]">Notes</span>
+                <span className="text-right break-words">{viewRecord.notes ? viewRecord.notes : '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Created At</span>
+                <span className="tabular-nums">{viewRecord.created_at ? formatDateTime(viewRecord.created_at) : '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64748B]">Updated At</span>
+                <span className="tabular-nums">{viewRecord.updated_at ? formatDateTime(viewRecord.updated_at) : '—'}</span>
               </div>
             </div>
 
@@ -609,9 +667,9 @@ export default function IncomePage() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="ledger-input"
               >
-                {INCOME_CATEGORIES.filter((c) => c !== 'all').map((c) => (
-                  <option key={c} value={c}>
-                    {formatLabel(c)}
+                {dbIncomeCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {formatLabel(c.name)}
                   </option>
                 ))}
               </select>
@@ -688,7 +746,7 @@ export default function IncomePage() {
                     ...p,
                     items_line: [
                       ...p.items_line,
-                      { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
+                      { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
                     ],
                   }))
                 }
@@ -716,7 +774,8 @@ export default function IncomePage() {
                     <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Quantity</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="1"
+                      min="1"
                       value={it.quantity}
                       onChange={(e) => updateItem(idx, 'quantity', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -727,6 +786,7 @@ export default function IncomePage() {
                     <input
                       type="number"
                       step="0.01"
+                      placeholder="0.00"
                       value={it.original_price}
                       onChange={(e) => updateItem(idx, 'original_price', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -737,6 +797,7 @@ export default function IncomePage() {
                     <input
                       type="number"
                       step="0.01"
+                      placeholder="0.00"
                       value={it.tax}
                       onChange={(e) => updateItem(idx, 'tax', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
@@ -774,6 +835,17 @@ export default function IncomePage() {
                 <span className="text-[#059669]">Total Amount: {formatCurrency(itemsGrandTotal, cur)}</span>
               </div>
             )}
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#334155] mb-1">Notes</label>
+            <textarea
+              rows={2}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="Optional Notes..."
+              className="ledger-input"
+            />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

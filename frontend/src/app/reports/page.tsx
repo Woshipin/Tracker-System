@@ -37,6 +37,7 @@ export default function TaxReportsPage() {
 
   // 2. 多币种免费实时汇率换算器状态
   const [fxData, setFxData] = useState<any>(null);
+  const [dbCurrencies, setDbCurrencies] = useState<string[]>([]);
   const [fxAmount, setFxAmount] = useState('100');
   const [fxFrom, setFxFrom] = useState('SGD');
   const [fxTo, setFxTo] = useState('MYR');
@@ -51,12 +52,14 @@ export default function TaxReportsPage() {
       }
       if (showToast) setRefreshing(true);
       try {
-        const [taxRes, ratesRes] = await Promise.all([
+        const [taxRes, ratesRes, curRes] = await Promise.all([
           apiRequest(`/reports/tax-summary?year=${encodeURIComponent(year)}`),
           apiRequest('/fx/rates?base=MYR'),
+          apiRequest<any>('/master/currencies').catch(() => ({ items: [] })),
         ]);
         setReport(taxRes);
         setFxData(ratesRes);
+        if (curRes.items?.length) setDbCurrencies(curRes.items.map((c: any) => String(c.code).toUpperCase()));
         if (showToast) showSuccess('Reports Refreshed', 'Synced LHDN Tax Totals & Live FX Rates.');
       } catch (err: any) {
         showError('Load Failed', err.message);
@@ -149,7 +152,9 @@ export default function TaxReportsPage() {
     tagged_receipts_count: 0,
   };
   const breakdown = report?.lhdn_breakdown || [];
-  const currencies = fxData?.supported_currencies || ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD', 'IDR'];
+  const currencies = dbCurrencies.length > 0
+    ? dbCurrencies
+    : fxData?.supported_currencies || ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD', 'IDR'];
 
   return (
     <AppShell
@@ -299,7 +304,7 @@ export default function TaxReportsPage() {
                       </div>
                     </div>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-[#E2E8F0] overflow-hidden">
+                  <div className="w-full h-2 rounded-full bg-[#E2E8F0] dark:bg-[#1E293B] overflow-hidden">
                     <div
                       className="h-full rounded-full bg-[#10B981] transition-all"
                       style={{ width: `${Math.min(100, item.utilization_pct)}%` }}
