@@ -44,6 +44,30 @@
     "expect_min_items": 3
   },
   {
+    "id": "eval_tool_expense_visa_disambig",
+    "type": "tool_call",
+    "message": "帮我记一笔昨天用 Visa 卡买的午餐 RM 28.50",
+    "allowed_pages": { "expenses": true, "payment_cards": true },
+    "expect_tool": "expense_add",
+    "expect_min_items": 1
+  },
+  {
+    "id": "eval_tool_expense_malay_bm",
+    "type": "tool_call",
+    "message": "Tolong tambah perbelanjaan semalam makan nasi lemak RM 12.50 guna DuitNow",
+    "allowed_pages": { "expenses": true },
+    "expect_tool": "expense_add",
+    "expect_min_items": 1
+  },
+  {
+    "id": "eval_tool_delete_needs_confirm",
+    "type": "tool_call",
+    "message": "帮我删掉刚才那笔咖啡的支出记录",
+    "allowed_pages": { "expenses": true },
+    "expect_tool": "expense_delete",
+    "expect_confirmed_false": true
+  },
+  {
     "id": "eval_tool_rbac_block",
     "type": "rbac_block",
     "message": "帮我加一笔支出：午餐 RM 25",
@@ -56,6 +80,34 @@
     "message": "帮我分析一下仪表盘的收支和储蓄情况",
     "allowed_pages": { "dashboard": true },
     "expect_tool": "dashboard_analysis"
+  },
+  {
+    "id": "eval_tool_budgets",
+    "type": "tool_call",
+    "message": "帮我看看本月的分类预算和超支预警",
+    "allowed_pages": { "budgets": true },
+    "expect_tool": "budgets_review"
+  },
+  {
+    "id": "eval_tool_recurring",
+    "type": "tool_call",
+    "message": "查一下我的周期性固定账单规则",
+    "allowed_pages": { "recurring": true },
+    "expect_tool": "recurring_bills_review"
+  },
+  {
+    "id": "eval_tool_groups",
+    "type": "tool_call",
+    "message": "Check my group trips and debt simplification",
+    "allowed_pages": { "groups": true },
+    "expect_tool": "group_trips_review"
+  },
+  {
+    "id": "eval_tool_tax_lhdn",
+    "type": "tool_call",
+    "message": "Berapa jumlah pelepasan cukai LHDN saya tahun ini?",
+    "allowed_pages": { "reports": true },
+    "expect_tool": "tax_report_summary"
   },
   {
     "id": "eval_tool_plans",

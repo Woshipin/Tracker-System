@@ -15,6 +15,7 @@ const {
 } = require('../../services/gemini.service');
 const {
   AI_BASE_URL,
+  getPythonAiHeaders,
   fetchAiGreeting,
   planAiTurn,
   finalizeAiTurn,
@@ -321,13 +322,14 @@ async function chatAi(req, res) {
       sessionId = created.id;
     }
 
-    const [historyRows, allowedPages] = await Promise.all([
+    const [historyRows, allowedPages, userMemory] = await Promise.all([
       chatDb.listSessionMessages(sessionId, req.user.id, 12),
       getUserAllowedPagesMap(req.user.id, req.user.role),
+      chatDb.getOrComputeUserMemory(req.user.id, cleanMsg).catch(() => null),
     ]);
     const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'dashboard_chat');
 
-    // 先保存用户提问到 PostgreSQL
+    // 先保存用户提问到 PostgreSQL（chatDb.appendMessage 内部自动脱敏完整卡号与 CVV）
     const userMessage = await chatDb.appendMessage({
       sessionId,
       userId: req.user.id,
@@ -343,6 +345,7 @@ async function chatAi(req, res) {
       role: req.user.role,
       roleLabel: req.user.role.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
       currency: req.user.currency || 'MYR',
+      memory: userMemory || {},
     };
 
     let finalReply = '';
@@ -427,7 +430,7 @@ async function chatAi(req, res) {
       module: 'AI Chat',
       action: executedTools.length > 0 ? 'AI Function Call' : blocked ? 'AI Guardrail' : 'AI Chat',
       target: `Session ${sessionId.slice(0, 8)}`,
-      details: `Tools=[${executedTools.map((t) => `${t.name}:${t.ok ? 'ok' : 'err'}`).join(', ')}] Prompt="${cleanMsg.slice(0, 100)}"`,
+      details: `Tools=[${executedTools.map((t) => `${t.name}:${t.ok ? 'ok' : 'err'}`).join(', ')}] Prompt="${chatDb.redactChatSensitiveText(cleanMsg).slice(0, 100)}"`,
     });
 
     return res.json({
@@ -474,9 +477,10 @@ async function chatAiStream(req, res) {
       sessionId = created.id;
     }
 
-    const [historyRows, allowedPages] = await Promise.all([
+    const [historyRows, allowedPages, userMemory] = await Promise.all([
       chatDb.listSessionMessages(sessionId, req.user.id, 12),
       getUserAllowedPagesMap(req.user.id, req.user.role),
+      chatDb.getOrComputeUserMemory(req.user.id, cleanMsg).catch(() => null),
     ]);
 
     const userMessage = await chatDb.appendMessage({
@@ -503,6 +507,7 @@ async function chatAiStream(req, res) {
       role: req.user.role,
       roleLabel: req.user.role.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
       currency: req.user.currency || 'MYR',
+      memory: userMemory || {},
     };
 
     let finalReply = '';
@@ -545,10 +550,10 @@ async function chatAiStream(req, res) {
         }
       }
 
-      // 调用 Python SSE 接口流式获取逐段 Token
+      // 调用 Python SSE 接口流式获取逐段 Token（附带可选内部通信密钥头）
       const pyStreamRes = await fetch(`${AI_BASE_URL}/api/ai/stream-finalize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getPythonAiHeaders(),
         body: JSON.stringify({
           message: cleanMsg,
           reply_override: toolResults.length === 0 ? plan.reply || '' : '',
@@ -653,6 +658,86 @@ async function chatAiStream(req, res) {
   }
 }
 
+// 10. 提交 AI 回复质量反馈（👍/👎），并自动生成 PII 脱敏候选微调样本
+async function submitAiFeedback(req, res) {
+  try {
+    const { messageId, rating, reason = '' } = req.body || {};
+    if (!messageId || !isValidUuid(messageId)) {
+      return res.status(400).json({ error: 'Valid AI Message ID Is Required.' });
+    }
+    if (!['up', 'down'].includes(rating)) {
+      return res.status(400).json({ error: 'Rating Must Be Either "up" Or "down".' });
+    }
+
+    const saved = await chatDb.upsertMessageFeedback({
+      userId: req.user.id,
+      messageId,
+      rating,
+      reason,
+    });
+    if (!saved) {
+      return res.status(404).json({ error: 'Assistant Message Not Found.' });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'AI Chat',
+      action: 'AI Feedback',
+      target: `Message ${messageId.slice(0, 8)}`,
+      details: `User rated AI reply "${rating}"${reason ? ` (${String(reason).slice(0, 80)})` : ''}.`,
+    });
+
+    return res.json({
+      message: 'Feedback Recorded. Thank You For Helping Aria Improve!',
+      feedback: saved.feedback,
+      trainingSample: saved.trainingSample,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Save AI Feedback.');
+  }
+}
+
+// 11. 管理员查看 PII 脱敏后的 AI 候选训练样本列表
+async function listAiTrainingSamples(req, res) {
+  try {
+    const samples = await chatDb.listTrainingSamples({
+      status: String(req.query.status || '').trim(),
+      limit: Number(req.query.limit) || 50,
+    });
+    return res.json({ samples, count: samples.length });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Load AI Training Samples.');
+  }
+}
+
+// 12. 管理员审核脱敏候选样本（approved 后可通过 npm run ai:sync-training 合并进微调数据集）
+async function reviewAiTrainingSample(req, res) {
+  try {
+    const status = String(req.body?.status || '').trim().toLowerCase();
+    if (!['approved', 'rejected', 'pending'].includes(status)) {
+      return res.status(400).json({ error: 'Status Must Be approved, rejected, Or pending.' });
+    }
+    const updated = await chatDb.reviewTrainingSample(req.params.id, req.user.id, status);
+    if (!updated) {
+      return res.status(404).json({ error: 'Training Sample Not Found.' });
+    }
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'AI Chat',
+      action: 'Training Sample Reviewed',
+      target: `Sample ${updated.id.slice(0, 8)}`,
+      details: `Marked redacted AI training sample as ${status}.`,
+    });
+    return res.json({ sample: updated, message: `Training Sample Marked As ${status}.` });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Review Training Sample.');
+  }
+}
+
 module.exports = {
   getSummary,
   getSidebarCounts,
@@ -664,4 +749,7 @@ module.exports = {
   runAiAnalysis,
   chatAi,
   chatAiStream,
+  submitAiFeedback,
+  listAiTrainingSamples,
+  reviewAiTrainingSample,
 };

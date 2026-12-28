@@ -981,6 +981,14 @@ export const TRANSLATIONS: Record<string, TranslationEntry> = {
   'Deletion Failed': { zh: '删除失败', ms: 'Pemadaman Gagal' },
   'Refresh Failed': { zh: '刷新失败', ms: 'Gagal Memuat Semula' },
   'Please Enter A Message Before Sending.': { zh: '发送前请先输入内容。', ms: 'Sila Masukkan Mesej Sebelum Menghantar.' },
+  'Helpful': { zh: '有帮助', ms: 'Membantu' },
+  'Needs Work': { zh: '待改进', ms: 'Perlu Dibaiki' },
+  'Feedback Saved': { zh: '反馈已记录', ms: 'Maklum Balas Disimpan' },
+  'Feedback Failed': { zh: '反馈提交失败', ms: 'Maklum Balas Gagal' },
+  'Feedback Recorded. Thank You For Helping Aria Improve!': {
+    zh: '感谢你的反馈！已脱敏记录，帮助小追持续变聪明。',
+    ms: 'Terima kasih atas maklum balas anda! Ia membantu Aria menjadi lebih pintar.',
+  },
 };
 
 // 2. 构建不区分大小写的快速查找表

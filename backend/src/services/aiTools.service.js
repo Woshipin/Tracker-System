@@ -1,5 +1,5 @@
 /**
- * 文件说明：AI Function Calling 安全工具执行器（第二重 PostgreSQL RBAC 角色权限强制校验 + 仅限 20 个白名单财务工具）
+ * 文件说明：AI Function Calling 安全工具执行器（第二重 PostgreSQL RBAC 角色权限强制校验 + 24 个白名单财务工具 + 删除二次安全确认）
  * 所有写库操作严格限定当前登录用户 UUID，并自动写入 System Audit Logs。
  */
 
@@ -13,6 +13,10 @@ const splitsDb = require('../splits/db/splits.db');
 const { toSplitDto } = require('../splits/model/splits.model');
 const friendsDb = require('../friends/db/friends.db');
 const { normalizeFriendPayload, toFriendDto } = require('../friends/model/friends.model');
+const budgetsDb = require('../budgets/db/budgets.db');
+const recurringDb = require('../recurring/db/recurring.db');
+const groupsDb = require('../groups/db/groups.db');
+const { buildAnnualReportData } = require('../reports/controller/reports.controller');
 const subDb = require('../subscriptions/db/subscriptions.db');
 const { detectCardBrand, toCardDto, toTransactionDto } = require('../subscriptions/model/subscriptions.model');
 const { listPlans } = require('../plans/db/plans.db');
@@ -50,6 +54,10 @@ const TOOL_PAGE_MAP = {
   notification_review_message: 'notifications',
   profile_edit_update: 'profile',
   transaction_review: 'transactions',
+  budgets_review: 'budgets',
+  recurring_bills_review: 'recurring',
+  group_trips_review: 'groups',
+  tax_report_summary: 'reports',
 };
 
 // 2. 查询当前用户在数据库中的实时页面权限映射表（方案 B：同时校验系统角色与生效自定义套餐）
@@ -257,11 +265,26 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       return { name, ok: true, mutatedModule: 'expenses', result: { expense: toExpenseDto(updated) } };
     }
 
-    // --- 4. EXPENSE DELETE ---
+    // --- 4. EXPENSE DELETE（confirmed === false 时返回二次确认预览，防模糊匹配误删）---
     if (name === 'expense_delete') {
       const target = await findUserExpense(user.id, args);
       if (!target) {
         return { name, ok: false, error: 'Could not find a matching expense record to delete.' };
+      }
+      if (args.confirmed === false) {
+        return {
+          name,
+          ok: true,
+          result: {
+            requiresConfirmation: true,
+            preview: {
+              id: target.id,
+              label: target.items_name,
+              date: target.expense_date,
+              amount: Number(target.total_price || 0),
+            },
+          },
+        };
       }
       await expensesDb.deleteExpense(target.id, user.id);
       await Promise.all([
@@ -357,11 +380,26 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       return { name, ok: true, mutatedModule: 'income', result: { income: toIncomeDto(updated) } };
     }
 
-    // --- 8. INCOME DELETE ---
+    // --- 8. INCOME DELETE（confirmed === false 时返回二次确认预览）---
     if (name === 'income_delete') {
       const target = await findUserIncome(user.id, args);
       if (!target) {
         return { name, ok: false, error: 'Could not find a matching income record to delete.' };
+      }
+      if (args.confirmed === false) {
+        return {
+          name,
+          ok: true,
+          result: {
+            requiresConfirmation: true,
+            preview: {
+              id: target.id,
+              label: target.income_name,
+              date: target.income_date,
+              amount: Number(target.total_amount || 0),
+            },
+          },
+        };
       }
       await incomeDb.deleteIncomeRecord(target.id, user.id);
       await Promise.all([
@@ -537,11 +575,26 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       return { name, ok: true, mutatedModule: 'friends', result: { friend: toFriendDto(updated) } };
     }
 
-    // --- 13. FRIEND DELETE ---
+    // --- 13. FRIEND DELETE（confirmed === false 时返回二次确认预览）---
     if (name === 'friend_delete') {
       const target = await findUserFriendRecord(user.id, args);
       if (!target) {
         return { name, ok: false, error: 'Could not find a matching friend record to delete.' };
+      }
+      if (args.confirmed === false) {
+        return {
+          name,
+          ok: true,
+          result: {
+            requiresConfirmation: true,
+            preview: {
+              id: target.id,
+              label: target.friend_name,
+              date: target.record_date,
+              amount: null,
+            },
+          },
+        };
       }
       await friendsDb.deleteFriendRecord(target.id, user.id);
       await insertAuditLog({
@@ -620,7 +673,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       return { name, ok: true, mutatedModule: 'payment_cards', result: { card: toCardDto(updated) } };
     }
 
-    // --- 16. PAYMENT CARD DELETE ---
+    // --- 16. PAYMENT CARD DELETE（confirmed === false 时返回二次确认预览）---
     if (name === 'payment_card_delete') {
       const cards = await subDb.getUserCards(user.id, {});
       const target =
@@ -629,6 +682,21 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         cards[0];
       if (!target) {
         return { name, ok: false, error: 'No matching saved payment card found to delete.' };
+      }
+      if (args.confirmed === false) {
+        return {
+          name,
+          ok: true,
+          result: {
+            requiresConfirmation: true,
+            preview: {
+              id: target.id,
+              label: `${target.brand} •••• ${target.card_last4}`,
+              date: target.expiry_date,
+              amount: null,
+            },
+          },
+        };
       }
       await subDb.deleteCard(target.id, user.id);
       await insertAuditLog({
@@ -736,6 +804,44 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         result: {
           transactions: txRes.rows.map(toTransactionDto),
           total: txRes.pagination.total,
+        },
+      };
+    }
+
+    // --- 21. BUDGETS & PACE ALERTS REVIEW（只读聚合）---
+    if (name === 'budgets_review') {
+      const data = await budgetsDb.listBudgetsWithProgress(user.id, args.month || '');
+      return { name, ok: true, result: data };
+    }
+
+    // --- 22. RECURRING BILLS & SUBSCRIPTION DETECTOR REVIEW（只读）---
+    if (name === 'recurring_bills_review') {
+      const [rules, candidates] = await Promise.all([
+        recurringDb.listRules(user.id, { status: args.status || 'all' }),
+        recurringDb.detectRecurringCandidates(user.id),
+      ]);
+      return { name, ok: true, result: { rules, candidates } };
+    }
+
+    // --- 23. GROUP TRIPS & SMART DEBT SIMPLIFICATION REVIEW（只读）---
+    if (name === 'group_trips_review') {
+      const groups = await groupsDb.listGroups(user.id);
+      return { name, ok: true, result: { groups } };
+    }
+
+    // --- 24. MALAYSIA LHDN TAX & ANNUAL REPORT SUMMARY（纯 SQL 聚合，零明细拉取）---
+    if (name === 'tax_report_summary') {
+      const data = await buildAnnualReportData(user.id, args.year || '', {
+        expenseLimit: 0,
+        incomeLimit: 0,
+      });
+      return {
+        name,
+        ok: true,
+        result: {
+          year: data.year,
+          totals: data.totals,
+          lhdn_breakdown: data.lhdn_breakdown,
         },
       };
     }

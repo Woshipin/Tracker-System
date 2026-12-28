@@ -20,6 +20,7 @@
     "migrate:chat": "node src/chat/db/migration.js",
     "migrate:audit": "node src/audit/db/migration.js",
     "migrate:all": "node src/config/migrateAll.js",
+    "ai:sync-training": "node src/scripts/export_ai_training_data.js",
     "test:unit": "node --test --test-concurrency=1 src/qa/unit.test.js",
     "test:integration": "node --test --test-concurrency=1 src/qa/integration.test.js",
     "test:e2e": "node --test --test-concurrency=1 src/qa/e2e.test.js",

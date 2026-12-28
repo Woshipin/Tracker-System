@@ -1,6 +1,6 @@
 """
-文件说明：AI Function Calling 严格白名单工具定义与角色页面权限映射表
-仅允许需求明确授权的 18 个工具，严禁越权调用未授权模块或后台管理操作。
+文件说明：AI Function Calling 严格白名单工具定义与角色页面权限映射表（共 24 个受 RBAC 管控的财务工具）
+包含原有 20 个核心工具 + 新增 4 个只读分析工具（预算、周期账单、群组旅行、LHDN 税务报表），严禁越权调用未授权模块。
 """
 
 from typing import Any, Dict, List, Optional
@@ -74,12 +74,13 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "expense_delete",
         "required_page": "expenses",
-        "description": "Delete an existing expense record owned by the current user by id or matching items_name.",
+        "description": "Delete an existing expense record owned by the current user. Pass confirmed=false first to preview the matched record before deleting.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "match_name": {"type": "string"},
+                "confirmed": {"type": "boolean", "description": "Set true only after user explicitly confirms deletion"},
             },
         },
     },
@@ -147,12 +148,13 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "income_delete",
         "required_page": "income",
-        "description": "Delete an existing income record owned by the current user.",
+        "description": "Delete an existing income record owned by the current user. Pass confirmed=false first to preview the matched record before deleting.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "match_name": {"type": "string"},
+                "confirmed": {"type": "boolean"},
             },
         },
     },
@@ -243,12 +245,13 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "friend_delete",
         "required_page": "friends",
-        "description": "Delete a friend record owned by the current user by id or matching friend_name.",
+        "description": "Delete a friend record owned by the current user. Pass confirmed=false first to confirm target before deleting.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "match_name": {"type": "string"},
+                "confirmed": {"type": "boolean"},
             },
         },
     },
@@ -289,12 +292,13 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "payment_card_delete",
         "required_page": "payment_cards",
-        "description": "Delete a saved payment card by id or cardLast4.",
+        "description": "Delete a saved payment card by id or cardLast4. Pass confirmed=false first to confirm before deleting.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "cardLast4": {"type": "string"},
+                "confirmed": {"type": "boolean"},
             },
         },
     },
@@ -345,6 +349,46 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             },
         },
     },
+    # --- 新增 4 个新模块只读分析工具（受数据库 role_page_permissions 严格管控）---
+    {
+        "name": "budgets_review",
+        "required_page": "budgets",
+        "description": "Review the current user's monthly category budgets, daily burn rate, projected month-end spend, and pace warnings.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "month": {"type": "string", "description": "Optional YYYY-MM"},
+            },
+        },
+    },
+    {
+        "name": "recurring_bills_review",
+        "required_page": "recurring",
+        "description": "Review the current user's active recurring bills, fixed income rules, upcoming run dates, and auto-detected subscription candidates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "description": "active, paused, or all"},
+            },
+        },
+    },
+    {
+        "name": "group_trips_review",
+        "required_page": "groups",
+        "description": "Review the current user's group trips, shared expenses, and minimum-transfer Smart Debt Simplification settlement suggestions.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "tax_report_summary",
+        "required_page": "reports",
+        "description": "Review the current user's annual financial totals and Malaysia LHDN tax relief claimable summary by category.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "year": {"type": "string", "description": "Optional YYYY"},
+            },
+        },
+    },
 ]
 
 TOOL_BY_NAME: Dict[str, Dict[str, Any]] = {t["name"]: t for t in TOOL_DEFINITIONS}
@@ -370,7 +414,7 @@ def is_tool_permitted(tool_name: str, allowed_pages: Dict[str, bool], user_role:
 
 
 def get_permitted_tools_openai(allowed_pages: Dict[str, bool], user_role: str = "") -> List[Dict[str, Any]]:
-    """生成经过角色权限过滤后的 OpenAI / Groq Function Calling 工具列表"""
+    """生成经过角色权限过滤后的 OpenAI / Groq / Ollama Function Calling 工具列表"""
     tools = []
     for t in TOOL_DEFINITIONS:
         if is_tool_permitted(t["name"], allowed_pages, user_role):

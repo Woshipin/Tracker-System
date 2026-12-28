@@ -15,6 +15,8 @@ import {
   ShieldAlert,
   Mic,
   MicOff,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, withMinDelay } from '@/lib/api';
 import { useAlert } from './AlertProvider';
@@ -29,6 +31,8 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   created_at: string;
+  feedback_rating?: 'up' | 'down' | null;
+  feedback_reason?: string | null;
 }
 
 interface ChatSession {
@@ -86,9 +90,10 @@ export function Robot3DAvatar({ size = 44 }: { size?: number }) {
   );
 }
 
-// 2. 将 AI 回复中的 **加粗** 标记渲染为清晰的加粗排版
+// 2. 将 AI 回复中的 **加粗** 标记渲染为清晰的加粗排版，并隐藏内部二次确认技术标记
 function renderRichText(text: string) {
-  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  const cleaned = String(text || '').replace(/\n?`?\[CONFIRM_DELETE:[^\]]+\]`?/g, '').trim();
+  const parts = cleaned.split(/(\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
@@ -137,6 +142,8 @@ export function RobotChatbot3D({
   const [inputError, setInputError] = useState('');
   const [sending, setSending] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [feedbackBusyId, setFeedbackBusyId] = useState<string>('');
+  const [localFeedback, setLocalFeedback] = useState<Record<string, 'up' | 'down'>>({});
 
   // SSE 实时流式消息状态
   const [pendingUserMsg, setPendingUserMsg] = useState<string>('');
@@ -294,6 +301,32 @@ export function RobotChatbot3D({
       await loadSessions();
     } catch (err: any) {
       showError('Delete Failed', err.message);
+    }
+  };
+
+  // 6b. 提交 AI 回复 👍/👎 质量反馈（自动脱敏写入待审核数据飞轮队列）
+  const handleMessageFeedback = async (messageId: string, rating: 'up' | 'down') => {
+    if (!messageId || feedbackBusyId === messageId) return;
+    setFeedbackBusyId(messageId);
+    try {
+      await apiRequest('/dashboard/ai-chat/feedback', {
+        method: 'POST',
+        body: { messageId, rating },
+      });
+      setLocalFeedback((prev) => ({ ...prev, [messageId]: rating }));
+      setSessions((prev) =>
+        prev.map((sess) => ({
+          ...sess,
+          messages: (sess.messages || []).map((m) =>
+            m.id === messageId ? { ...m, feedback_rating: rating } : m
+          ),
+        }))
+      );
+      showSuccess('Feedback Saved', 'Feedback Recorded. Thank You For Helping Aria Improve!');
+    } catch (err: any) {
+      showError('Feedback Failed', err.message);
+    } finally {
+      setFeedbackBusyId('');
     }
   };
 
@@ -635,6 +668,7 @@ export function RobotChatbot3D({
                     msg.content.includes('Tracker System AI Assistant'));
                 if (isStoredGreeting) return null;
                 const isUser = msg.role === 'user';
+                const currentRating = localFeedback[msg.id] || msg.feedback_rating || null;
                 return (
                   <div
                     key={msg.id}
@@ -642,14 +676,50 @@ export function RobotChatbot3D({
                     className={`flex items-start gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
                   >
                     {!isUser && <Robot3DAvatar size={34} />}
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed whitespace-pre-line break-words ${
-                        isUser
-                          ? 'bg-gradient-to-r from-[#111827] to-[#334155] text-white rounded-tr-sm'
-                          : 'bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] rounded-tl-sm'
-                      }`}
-                    >
-                      {renderRichText(msg.content)}
+                    <div className={`max-w-[85%] flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                      <div
+                        className={`rounded-2xl px-4 py-3 text-[13px] leading-relaxed whitespace-pre-line break-words ${
+                          isUser
+                            ? 'bg-gradient-to-r from-[#111827] to-[#334155] text-white rounded-tr-sm'
+                            : 'bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] rounded-tl-sm'
+                        }`}
+                      >
+                        {renderRichText(msg.content)}
+                      </div>
+                      {!isUser && idx > 0 && (
+                        <div className="flex items-center gap-1.5 mt-1 pl-1">
+                          <button
+                            type="button"
+                            disabled={feedbackBusyId === msg.id}
+                            onClick={() => handleMessageFeedback(msg.id, 'up')}
+                            aria-label={t('Helpful')}
+                            title={t('Helpful')}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition cursor-pointer ${
+                              currentRating === 'up'
+                                ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#065F46] font-semibold'
+                                : 'bg-transparent border-transparent text-[#64748B] hover:border-[#CBD5E1] hover:text-[#0F172A]'
+                            }`}
+                          >
+                            <ThumbsUp className="w-3 h-3" />
+                            <span>{t('Helpful')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={feedbackBusyId === msg.id}
+                            onClick={() => handleMessageFeedback(msg.id, 'down')}
+                            aria-label={t('Needs Work')}
+                            title={t('Needs Work')}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition cursor-pointer ${
+                              currentRating === 'down'
+                                ? 'bg-[#FEF2F2] border-[#FCA5A5] text-[#991B1B] font-semibold'
+                                : 'bg-transparent border-transparent text-[#64748B] hover:border-[#CBD5E1] hover:text-[#0F172A]'
+                            }`}
+                          >
+                            <ThumbsDown className="w-3 h-3" />
+                            <span>{t('Needs Work')}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

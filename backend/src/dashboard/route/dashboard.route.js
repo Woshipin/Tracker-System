@@ -34,4 +34,15 @@ router.delete(
   ctrl.deleteChatSession
 );
 
+// AI 数据飞轮：用户 👍/👎 反馈与管理员审核脱敏候选训练样本
+router.post('/ai-chat/feedback', verifyAccessToken, requirePageAccess('ai_analysis'), ctrl.submitAiFeedback);
+router.get('/ai-chat/training-samples', verifyAccessToken, requirePageAccess('admin_overview'), ctrl.listAiTrainingSamples);
+router.patch(
+  '/ai-chat/training-samples/:id',
+  verifyAccessToken,
+  requirePageAccess('admin_overview'),
+  validateUuidParam('id'),
+  ctrl.reviewAiTrainingSample
+);
+
 module.exports = router;

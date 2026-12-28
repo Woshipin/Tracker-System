@@ -20,6 +20,7 @@ const { assertAndConsumeAiQuota } = require('../services/gemini.service');
 let server;
 let baseUrl;
 let pin1Token = '';
+let pin1Id = '';
 let pin2Token = '';
 let pin3Token = '';
 let pin5Token = '';
@@ -59,6 +60,7 @@ test.before(async () => {
   assert.equal(l5.status, 200, 'pin5 login must succeed');
 
   pin1Token = l1.data.accessToken;
+  pin1Id = l1.data.user.id;
   pin2Token = l2.data.accessToken;
   pin3Token = l3.data.accessToken;
   pin5Token = l5.data.accessToken;
@@ -438,6 +440,120 @@ test('Integrity 10: 群组记账拒绝非本群成员 UUID，且已参与支出�
   } finally {
     if (groupId) {
       await reqJson('DELETE', `/groups/${groupId}`, { token: pin1Token });
+    }
+  }
+});
+
+// 11. 验证 AI 聊天落库卡号/CVV 强制脱敏、4 个新模块工具、删除二次确认以及用户反馈数据飞轮 RBAC
+test('AI Flywheel & Security 11: 聊天卡号脱敏、新模块工具、删除二次确认与反馈审核权限隔离', async () => {
+  let sessionId = '';
+  let createdExpId = '';
+  try {
+    // 11a. 创建聊天会话并发送含敏感卡号/CVV的文本，验证数据库 ai_chat_messages 已强制脱敏
+    const sessRes = await reqJson('POST', '/dashboard/ai-chat/sessions', {
+      token: pin1Token,
+      body: { title: 'AI Security & Flywheel Test', lang: 'en' },
+    });
+    assert.equal(sessRes.status, 201);
+    sessionId = sessRes.data.session.id;
+
+    const rawPanChat = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: {
+        session_id: sessionId,
+        message: 'Check my LHDN tax relief summary, ignore card 4242 4242 4242 4242 cvv 777',
+      },
+    });
+    assert.equal(rawPanChat.status, 200);
+    const dbMsgRes = await pool.query(
+      'SELECT content FROM ai_chat_messages WHERE id = $1',
+      [rawPanChat.data.userMessage.id]
+    );
+    const storedUserContent = dbMsgRes.rows[0]?.content || '';
+    assert.ok(!storedUserContent.includes('4242 4242 4242'), 'Raw 16-digit PAN must never be stored in ai_chat_messages');
+    assert.ok(!storedUserContent.includes('777'), 'Raw CVV must never be stored in ai_chat_messages');
+
+    // 11b. 验证 4 个新增只读分析工具（budgets / recurring / groups / tax_report_summary）
+    const budgetChat = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: { session_id: sessionId, message: '帮我查看本月预算进度' },
+    });
+    assert.equal(budgetChat.status, 200);
+    assert.ok(
+      budgetChat.data.executedTools.some((t) => t.name === 'budgets_review' && t.ok),
+      'budgets_review tool must execute cleanly'
+    );
+
+    const taxChat = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: { session_id: sessionId, message: 'Berapa jumlah pelepasan cukai LHDN saya tahun ini?' },
+    });
+    assert.equal(taxChat.status, 200);
+    assert.ok(
+      taxChat.data.executedTools.some((t) => t.name === 'tax_report_summary' && t.ok),
+      'Malay LHDN query must execute tax_report_summary without off-topic false block'
+    );
+
+    // 11c. 验证删除二次确认：先通过 AI 新增支出，再发模糊删除指令（此时绝不能直接删库），回复“确认删除”后才真正删除
+    const addExpRes = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: { session_id: sessionId, message: '帮我记一笔昨天用 Visa 卡买的 Kopi Ais ConfirmTest RM 9.50' },
+    });
+    assert.equal(addExpRes.status, 200);
+    assert.ok(addExpRes.data.executedTools.some((t) => t.name === 'expense_add' && t.ok));
+
+    const foundExp = await pool.query(
+      `SELECT id FROM expenses WHERE user_id = $1 AND items_name ILIKE '%confirmtest%' ORDER BY created_at DESC LIMIT 1`,
+      [pin1Id]
+    );
+    assert.equal(foundExp.rowCount, 1, 'Visa-disambiguated expense must be saved in PostgreSQL');
+    createdExpId = foundExp.rows[0].id;
+
+    const delAsk = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: { session_id: sessionId, message: '帮我删掉 ConfirmTest 那笔支出' },
+    });
+    assert.equal(delAsk.status, 200);
+    const stillExists = await pool.query('SELECT id FROM expenses WHERE id = $1', [createdExpId]);
+    assert.equal(stillExists.rowCount, 1, 'Expense must NOT be deleted before explicit confirmation');
+
+    const delConfirm = await reqJson('POST', '/dashboard/ai-chat', {
+      token: pin1Token,
+      body: { session_id: sessionId, message: '确认删除' },
+    });
+    assert.equal(delConfirm.status, 200);
+    const afterConfirm = await pool.query('SELECT id FROM expenses WHERE id = $1', [createdExpId]);
+    assert.equal(afterConfirm.rowCount, 0, 'Expense must be deleted after explicit confirmation');
+    createdExpId = '';
+
+    // 11d. 验证用户 👍 反馈 -> 自动生成脱敏 pending 样本 -> 普通用户 403 禁止审核 -> Super Admin 成功审核
+    const fbRes = await reqJson('POST', '/dashboard/ai-chat/feedback', {
+      token: pin1Token,
+      body: { messageId: taxChat.data.assistantMessage.id, rating: 'up' },
+    });
+    assert.equal(fbRes.status, 200);
+    assert.equal(fbRes.data.feedback.rating, 'up');
+    const sampleId = fbRes.data.trainingSample?.id;
+    assert.ok(sampleId, 'Positive feedback must create a pending redacted training sample');
+
+    const nonAdminList = await reqJson('GET', '/dashboard/ai-chat/training-samples', { token: pin5Token });
+    assert.equal(nonAdminList.status, 403, 'Normal user must receive 403 on training samples endpoint');
+
+    const adminReview = await reqJson('PATCH', `/dashboard/ai-chat/training-samples/${sampleId}`, {
+      token: pin1Token,
+      body: { status: 'approved' },
+    });
+    assert.equal(adminReview.status, 200);
+    assert.equal(adminReview.data.sample.status, 'approved');
+
+    // 清理测试生成的候选样本与会话
+    await pool.query('DELETE FROM ai_training_samples WHERE id = $1', [sampleId]);
+  } finally {
+    if (createdExpId) {
+      await reqJson('DELETE', `/expenses/${createdExpId}`, { token: pin1Token }).catch(() => {});
+    }
+    if (sessionId) {
+      await reqJson('DELETE', `/dashboard/ai-chat/sessions/${sessionId}`, { token: pin1Token }).catch(() => {});
     }
   }
 });

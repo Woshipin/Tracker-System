@@ -5,72 +5,130 @@
     {
       "key": "dashboard",
       "title": "Dashboard",
-      "keywords": ["dashboard", "仪表盘", "现金流", "cash flow", "savings", "储蓄率", "图表", "概览"],
+      "keywords": ["dashboard", "仪表盘", "现金流", "cash flow", "savings", "储蓄率", "图表", "概览", "papan pemuka"],
       "answer_zh": "在 Dashboard（仪表盘）页面，你可以实时查看来自 PostgreSQL 的总收入、总支出、净现金流、储蓄率、未结算分账与 7 天逾期提醒，还能按年份、月份或自定义日期筛选，查看 6 个月趋势图、支出分类占比图和近期收支明细。",
-      "answer_en": "On the Dashboard page, you can monitor live PostgreSQL KPIs including Total Income, Total Expense, Net Cash Flow, Savings Rate, Unpaid Splits, and 7-day overdue counts, with 6-month trend charts, category mix, and date filters."
+      "answer_en": "On the Dashboard page, you can monitor live PostgreSQL KPIs including Total Income, Total Expense, Net Cash Flow, Savings Rate, Unpaid Splits, and 7-day overdue counts, with 6-month trend charts, category mix, and date filters.",
+      "answer_ms": "Di halaman Dashboard, anda boleh memantau KPI PostgreSQL masa nyata termasuk Jumlah Pendapatan, Jumlah Perbelanjaan, Aliran Tunai Bersih, Kadar Simpanan, Bahagi Bil Belum Dibayar dan amaran tertunggak 7 hari berserta graf trend 6 bulan."
     },
     {
       "key": "expenses",
       "title": "Expense Tracker",
-      "keywords": ["expense", "支出", "花销", "消费", "收据", "receipt", "ocr", "scan", "items line", "明细"],
+      "keywords": ["expense", "支出", "花销", "消费", "收据", "receipt", "ocr", "scan", "items line", "明细", "perbelanjaan", "resit"],
       "answer_zh": "在 Expense Tracker（支出记录）页面，表格包含 Items Name、Category、Date、Original Total Price、Total Tax、Total Price、Time、Payment Method、Source 以及展开的 Items Line 商品明细。筛选栏左下方有 Add Expense 和 AI Receipt Scan 按钮，可以手动录入或上传收据图片自动识别入库，也支持直接让我帮你批量添加、修改、查看或删除支出哦！",
-      "answer_en": "Expense Tracker records Items Name, Category, Date, Original Total Price, Total Tax, Total Price, Time, Payment Method, Source, and expandable Items Line rows. Use Add Expense or AI Receipt Scan at the bottom-left of the filter bar, or ask me directly to add, edit, view, or delete expenses."
+      "answer_en": "Expense Tracker records Items Name, Category, Date, Original Total Price, Total Tax, Total Price, Time, Payment Method, Source, and expandable Items Line rows. Use Add Expense or AI Receipt Scan at the bottom-left of the filter bar, or ask me directly to add, edit, view, or delete expenses.",
+      "answer_ms": "Expense Tracker merekodkan Nama Item, Kategori, Tarikh, Harga Asal, Cukai, Jumlah Harga, Masa, Kaedah Pembayaran, Sumber serta baris Items Line. Gunakan butang Add Expense atau AI Receipt Scan, atau minta saya terus untuk menambah, menyunting atau menyemak perbelanjaan."
     },
     {
       "key": "income",
       "title": "Income Records",
-      "keywords": ["income", "收入", "工资", "salary", "sales", "销售", "进账"],
+      "keywords": ["income", "收入", "工资", "salary", "sales", "销售", "进账", "pendapatan", "gaji", "jualan"],
       "answer_zh": "在 Income Records（收入记录）页面，你可以记录工资、商品销售、自由职业等收入，表格展示 Income Name、Category、Reference、Date、Time、Total Amount，并支持多商品销售的 Items Line 明细行，同样提供 Add Income 与 AI Slip Scan 扫描功能。",
-      "answer_en": "Income Records tracks Income Name, Category, Reference, Date, Time, Total Amount, plus multi-product Items Line details for sales, with both manual Add Income and AI Slip Scan."
+      "answer_en": "Income Records tracks Income Name, Category, Reference, Date, Time, Total Amount, plus multi-product Items Line details for sales, with both manual Add Income and AI Slip Scan.",
+      "answer_ms": "Income Records menjejaki Nama Pendapatan, Kategori, Rujukan, Tarikh, Masa, Jumlah Amaun serta perincian Items Line untuk jualan berbilang produk, lengkap dengan Add Income manual dan AI Slip Scan."
     },
     {
       "key": "splits",
       "title": "Friend Splits & Tags",
-      "keywords": ["split", "分账", "aa", "tag friend", "标记好友", "逾期", "7天", "一星期", "还钱", "overdue"],
-      "answer_zh": "在 Friend Splits & Tags 页面，你可以选择让好友支付整笔支出（Full Expense），或者只勾选账单里的一个或多个 Items Line 商品让好友分摊。被标记的好友会立刻收到通知，付款后你也会收到已付款通知；如果超过 7 天仍未还钱，该记录会自动置顶在红色边框的逾期提醒区块中。",
-      "answer_en": "In Friend Splits & Tags, you can split either an entire expense or specific selected line items with a friend. Friends receive instant tag alerts, you get notified once they pay, and unpaid splits older than 7 days appear at the top with a red border."
+      "keywords": ["split", "分账", "aa", "tag friend", "标记好友", "逾期", "7天", "一星期", "还钱", "overdue", "bahagi", "duitnow"],
+      "answer_zh": "在 Friend Splits & Tags 页面，你可以选择让好友支付整笔支出（Full Expense），或者只勾选账单里的一个或多个 Items Line 商品让好友分摊，还能一键生成 DuitNow QR 付款分享链接。被标记的好友会立刻收到通知；如果超过 7 天仍未还钱，该记录会自动置顶在红色边框的逾期提醒区块中。",
+      "answer_en": "In Friend Splits & Tags, you can split either an entire expense or specific line items with a friend and share a DuitNow QR payment link. Friends get instant alerts, and unpaid splits older than 7 days appear at the top with a red border.",
+      "answer_ms": "Di Friend Splits & Tags, anda boleh membahagi keseluruhan bil atau item tertentu bersama rakan serta berkongsi pautan pembayaran DuitNow QR. Bahagi bil yang belum dibayar melebihi 7 hari akan dipaparkan di bahagian atas berbingkai merah."
     },
     {
       "key": "friends",
       "title": "Friend Records",
-      "keywords": ["friend record", "好友记录", "好友列表", "联系人", "朋友"],
+      "keywords": ["friend record", "好友记录", "好友列表", "联系人", "朋友", "rekod rakan", "rakan"],
       "answer_zh": "在 Friend Records 页面，你可以新增、查看、编辑和删除常用好友信息（Friend Name、Category、Status），每次新增或修改时系统都会自动更新 Record Date 和 Record Time，方便分账管理。",
-      "answer_en": "Friend Records lets you add, view, edit, and delete contacts with Friend Name, Category, Status, and auto-tracked Record Date and Record Time."
+      "answer_en": "Friend Records lets you add, view, edit, and delete contacts with Friend Name, Category, Status, and auto-tracked Record Date and Record Time.",
+      "answer_ms": "Friend Records membolehkan anda menambah, melihat, menyunting dan memadam kenalan rakan dengan Nama Rakan, Kategori, Status serta Tarikh dan Masa Rekod automatik."
+    },
+    {
+      "key": "budgets",
+      "title": "Budgets & Alerts",
+      "keywords": ["budget", "budgets", "预算", "超支", "预警", "pace", "限额", "bajet", "amaran"],
+      "answer_zh": "在 Budgets & Alerts（月度预算与超支预警）页面，你可以按分类设置每月预算上限和预警百分比（默认 80%）。系统会实时根据已花费金额和当月剩余天数计算日均消耗速度、预计月底总花费和每日安全消费额度，临近超支时自动推送预警通知。",
+      "answer_en": "Budgets & Alerts lets you set monthly category spending limits and warning thresholds (default 80%). It calculates real-time daily burn rate, projected month-end spend, and daily safe allowance, sending automatic pace alerts.",
+      "answer_ms": "Budgets & Alerts membolehkan anda menetapkan had bajet bulanan mengikut kategori. Sistem mengira kadar perbelanjaan harian, unjuran hujung bulan dan had selamat harian secara masa nyata berserta amaran automatik."
+    },
+    {
+      "key": "recurring",
+      "title": "Recurring Bills",
+      "keywords": ["recurring", "周期", "固定账单", "订阅检测", "房租", "水电", "自动入账", "bil berulang"],
+      "answer_zh": "在 Recurring Bills（周期性账单）页面，你可以管理房租、水电、网费、工资或订阅等按日/周/月/年重复的收支规则，支持到期自动生成账单，还能一键扫描历史消费自动发现重复订阅商户！",
+      "answer_en": "Recurring Bills automates daily, weekly, monthly, or yearly fixed expenses and income (rent, utilities, subscriptions, salary), and includes an automatic Recurring Subscription Detector scanning your history.",
+      "answer_ms": "Recurring Bills mengautomasikan bil dan pendapatan tetap harian, mingguan, bulanan atau tahunan seperti sewa, utiliti dan langganan, termasuk pengesan langganan berulang automatik."
+    },
+    {
+      "key": "groups",
+      "title": "Group Trips & Smart Debt Simplification",
+      "keywords": ["group", "trip", "群组", "旅行", "多人群账", "清账", "债务简化", "kumpulan", "percutian", "hutang"],
+      "answer_zh": "在 Group Trips（群组旅行分账）页面，你可以创建多人旅行或聚会群组、记录谁垫付了哪笔开销以及参与均摊的成员，系统内置贪心最小转账次数算法，自动算出“谁转给谁多少钱”的最少笔数清账方案！",
+      "answer_en": "Group Trips manages multi-person trips or events with shared expenses and built-in Smart Debt Simplification, minimizing the number of transfers needed to settle everyone's balances.",
+      "answer_ms": "Group Trips mengurus perbelanjaan berkumpulan untuk percutian atau majlis bersama algoritma Penyelesaian Hutang Pintar yang meminimumkan jumlah pindahan wang untuk melunaskan baki semua ahli."
+    },
+    {
+      "key": "reports",
+      "title": "Tax & Reports (Malaysia LHDN)",
+      "keywords": ["tax", "lhdn", "扣税", "税务", "报表", "excel", "pdf", "导出", "cukai", "pelepasan", "laporan"],
+      "answer_zh": "在 Tax & Reports（财务报表与马来西亚 LHDN 扣税）页面，你可以按年份查看所有带 LHDN 扣税标签的支出汇总、各项法定年度封顶额度（Lifestyle、Medical、Education、SSPN、Sports、EV Charging 等）的剩余可抵扣额，并一键导出专业多 Sheet Excel (.xlsx) 或税务汇总 PDF 报表。",
+      "answer_en": "Tax & Reports tracks your annual Malaysia LHDN tax relief utilization across Lifestyle, Medical, Education, SSPN, Sports, and EV categories, with one-click Excel (.xlsx) and Tax Summary PDF exports.",
+      "answer_ms": "Tax & Reports menjejaki penggunaan pelepasan cukai LHDN Malaysia tahunan (Gaya Hidup, Perubatan, Pendidikan, SSPN, Sukan, EV) dengan eksport satu klik ke Excel (.xlsx) dan laporan PDF."
+    },
+    {
+      "key": "fx_currency",
+      "title": "Multi-Currency Live FX",
+      "keywords": ["fx", "exchange rate", "汇率", "换算", "多币种", "myr", "usd", "sgd", "kadar tukaran", "mata wang"],
+      "answer_zh": "系统内置免费的多币种实时汇率换算引擎（支持 MYR、USD、SGD、EUR、GBP、JPY、CNY 等），记录外币支出或收入时自动按实时汇率折算为 MYR 基准金额（base_amount_myr），确保 Dashboard 汇总、预算与 LHDN 报表 100% 精准统一。",
+      "answer_en": "The system includes a free live Multi-Currency FX engine (MYR, USD, SGD, EUR, GBP, JPY, CNY, etc.) that automatically converts foreign expenses and income into base MYR for accurate Dashboard, Budget, and Tax totals.",
+      "answer_ms": "Sistem ini menyertakan enjin kadar tukaran mata wang asing masa nyata percuma (MYR, USD, SGD, EUR, GBP, JPY, CNY) yang menukar rekod asing kepada asas MYR secara automatik untuk ketepatan Dashboard dan cukai."
     },
     {
       "key": "notifications",
       "title": "Notifications",
-      "keywords": ["notification", "通知", "提醒", "消息", "红框"],
-      "answer_zh": "Notifications（通知中心）按最新时间置顶展示好友标记付款、好友已还钱和订阅提醒；如果有好友分账超过 1 星期未还钱，最上方会出现醒目的红色边框逾期提醒专区，支持一键标记已读。",
-      "answer_en": "Notifications displays newest messages at the top—covering friend split tags, completed friend payments, and subscription alerts—with a dedicated red-bordered section at the very top for unpaid splits past 7 days."
+      "keywords": ["notification", "通知", "提醒", "消息", "红框", "notifikasi"],
+      "answer_zh": "Notifications（通知中心）按最新时间置顶展示好友标记付款、好友已还钱、预算超支预警、周期账单提醒和订阅通知；如果有好友分账超过 1 星期未还钱，最上方会出现醒目的红色边框逾期提醒专区，支持一键标记已读。",
+      "answer_en": "Notifications displays newest messages at the top—covering friend split tags, completed friend payments, budget alerts, recurring bills, and subscription alerts—with a red-bordered section at the top for unpaid splits past 7 days.",
+      "answer_ms": "Notifications memaparkan mesej terkini di bahagian atas termasuk bahagi bil, bayaran selesai, amaran bajet dan bil berulang, dengan bahagian berbingkai merah di atas untuk bil tertunggak melebihi 7 hari."
     },
     {
       "key": "payment_cards",
       "title": "My Payment Cards",
-      "keywords": ["payment card", "支付卡", "银行卡", "信用卡", "card", "visa", "mastercard"],
+      "keywords": ["payment card", "支付卡", "银行卡", "信用卡", "card", "visa", "mastercard", "kad pembayaran", "kad"],
       "answer_zh": "在 My Payment Cards 页面，你可以自由 Add（新增）、View（查看）、Edit（编辑）和 Delete（删除）个人支付卡，并设置默认卡和自动续费授权。为了安全起见，系统绝不保存完整卡号和 CVV，只保留脱敏后的卡号后四位。",
-      "answer_en": "My Payment Cards supports full Add, View, Edit, and Delete management with default card and auto-renewal controls. For security, full card numbers and CVV are never stored—only masked last-4 digits."
+      "answer_en": "My Payment Cards supports full Add, View, Edit, and Delete management with default card and auto-renewal controls. For security, full card numbers and CVV are never stored—only masked last-4 digits.",
+      "answer_ms": "My Payment Cards menyokong fungsi Tambah, Lihat, Sunting dan Padam kad dengan tetapan kad lalai serta pembaharuan automatik. Demi keselamatan, nombor kad penuh dan CVV tidak pernah disimpan—hanya 4 digit terakhir."
     },
     {
       "key": "billing",
       "title": "Subscription Plans",
-      "keywords": ["plan", "subscription", "订阅", "套餐", "升级", "quota", "ai额度", "free", "premium", "luxury"],
-      "answer_zh": "在 Subscription Plans 页面，你可以对比 Free、Premium、Luxury 等订阅套餐的月付/年付价格与每月 AI 额度，使用已保存的支付卡或新卡一键结账并自动生成官方收据。",
-      "answer_en": "Subscription Plans lets you compare Free, Premium, and Luxury tiers with monthly/annual pricing and monthly AI quotas, and checkout securely to generate official receipts."
+      "keywords": ["plan", "subscription", "订阅", "套餐", "升级", "quota", "ai额度", "free", "premium", "luxury", "pelan", "langganan"],
+      "answer_zh": "在 Subscription Plans 页面，你可以对比 Free、Premium、Luxury 以及任意自定义套餐的月付/年付价格、解锁的工作区页面与每月 AI 额度，使用已保存的支付卡或新卡一键结账并自动生成官方收据。",
+      "answer_en": "Subscription Plans lets you compare Free, Premium, Luxury, and custom tiers with monthly/annual pricing, unlocked workspace modules, and monthly AI quotas, with instant official receipt generation.",
+      "answer_ms": "Subscription Plans membolehkan anda membandingkan pelan Percuma, Premium, Luxury dan pelan tersuai termasuk harga bulanan/tahunan, modul ruang kerja dan kuota AI bulanan."
     },
     {
       "key": "transactions",
       "title": "Transactions",
-      "keywords": ["transaction", "交易", "收据", "receipt no", "账单记录"],
+      "keywords": ["transaction", "交易", "收据", "receipt no", "账单记录", "transaksi"],
       "answer_zh": "在 Transactions 页面，你可以按日期、月份、状态或收据编号搜索个人全部订阅付款记录，并随时点击 View Receipt 查看和打印官方收据。",
-      "answer_en": "Transactions lists your subscription payment history with search, status/date filters, and printable official receipts."
+      "answer_en": "Transactions lists your subscription payment history with search, status/date filters, and printable official receipts.",
+      "answer_ms": "Transactions menyenaraikan sejarah pembayaran langganan anda dengan carian, penapis tarikh/status dan resit rasmi yang boleh dicetak."
     },
     {
       "key": "profile",
       "title": "Profile & Security",
-      "keywords": ["profile", "个人资料", "密码", "登出", "logout", "auto logout", "1小时", "jwt", "remember me", "安全"],
+      "keywords": ["profile", "个人资料", "密码", "登出", "logout", "auto logout", "1小时", "jwt", "remember me", "安全", "profil", "kata laluan"],
       "answer_zh": "在 Profile & Security 页面，点击 Edit Profile 即可修改并更新姓名、用户名、邮箱、手机号和默认货币，也可以随时更换密码（至少 8 位且包含大小写字母、数字和特殊符号）。系统采用 JWT Access + Refresh Token，如果连续 1 小时无任何操作会自动安全登出，保护你的财务数据。",
-      "answer_en": "In Profile & Security, click Edit Profile to update your name, username, email, phone, and currency, or change your password (min 8 chars with upper, lower, number, and symbol). Sessions use JWT Access + Refresh Tokens with automatic 1-hour idle logout."
+      "answer_en": "In Profile & Security, click Edit Profile to update your name, username, email, phone, and currency, or change your password (min 8 chars with upper, lower, number, and symbol). Sessions use JWT Access + Refresh Tokens with automatic 1-hour idle logout.",
+      "answer_ms": "Di Profile & Security, klik Edit Profile untuk mengemas kini nama, nama pengguna, e-mel, telefon dan mata wang, atau tukar kata laluan anda. Sesi dilindungi JWT Access + Refresh Token dengan log keluar automatik selepas 1 jam tidak aktif."
+    },
+    {
+      "key": "saas_overview",
+      "title": "SaaS Overview",
+      "keywords": ["saas", "overview", "总营收", "订阅人数", "mrr", "arr", "老板", "经营分析"],
+      "answer_zh": "SaaS Overview 是管理员专属的全平台经营分析面板，汇总展示注册用户数、各套餐付费订阅人数、总营收、月度营收趋势图表、角色分布以及 SaaS 经营 AI 顾问，支持按年份、月份或日期区间筛选。",
+      "answer_en": "SaaS Overview is the admin executive dashboard summarizing registered users, active paid subscribers by plan, platform revenue trends, role distribution, and the SaaS Executive AI Advisor.",
+      "answer_ms": "SaaS Overview ialah papan pemuka eksekutif admin yang meringkaskan jumlah pengguna berdaftar, pelanggan berbayar mengikut pelan, trend hasil platform dan Penasihat AI Eksekutif SaaS."
     }
   ]
 }
