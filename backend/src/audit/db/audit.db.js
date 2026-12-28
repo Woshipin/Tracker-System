@@ -6,6 +6,7 @@ const pool = require('../../config/db');
 const { cacheGetOrLoad, cacheDelPrefix } = require('../../config/cache');
 const { encodeCursor, decodeCursor } = require('../../middleware/pagination');
 const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
+const { logSystemEvent } = require('../../services/systemLogger.service');
 
 // 1. 生成易读的日志编号（如 Log-4821）
 function generateLogCode() {
@@ -47,6 +48,14 @@ async function insertAuditLog({
       [logCode, actorUserId || null, finalActor, finalRole, module, action, finalTarget, finalDetails]
     );
     cacheDelPrefix('aud_cnt:').catch(() => {});
+    logSystemEvent('info', 'audit_action', `[${module}] ${action}: ${finalTarget}`, {
+      actor: finalActor,
+      role: finalRole,
+      module,
+      action,
+      target: finalTarget,
+      details: finalDetails,
+    });
     return rows[0];
   } catch (err) {
     console.error('审计日志写入失败:', err.message);

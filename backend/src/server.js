@@ -11,6 +11,7 @@ const pool = require('./config/db');
 const { getCacheStatus } = require('./config/cache');
 const { listAuditPartitions } = require('./config/partitioning');
 const { securityHeaders, createRateLimiter } = require('./middleware/security');
+const { httpRequestLogger, logSystemEvent, pruneOldLogs } = require('./services/systemLogger.service');
 const { initQueue, registerJobHandler, enqueueJob, closeQueue, getQueueStatus } = require('./services/queue.service');
 const { processDueRenewals } = require('./subscriptions/controller/subscriptions.controller');
 const { evaluateBudgetPaceAlerts } = require('./budgets/db/budgets.db');
@@ -74,6 +75,7 @@ app.use(
 );
 app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
+app.use(httpRequestLogger);
 
 // 4. 分级分布式限流防护（优先 Redis，本地自动回退内存）
 const globalLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 600, keyPrefix: 'tracker-api' });
@@ -157,6 +159,13 @@ app.use((err, req, res, next) => {
   }
 
   console.error('[Unhandled Express Error]', err.message || err);
+  logSystemEvent('error', 'express_exception', err.message || 'Unhandled Express Error', {
+    requestId: req.requestId || null,
+    method: req.method,
+    path: req.originalUrl,
+    userId: req.user?.id || null,
+    stack: err.stack || null,
+  });
   return res.status(500).json({ error: 'Internal Server Error. Please Try Again Later.' });
 });
 
@@ -167,6 +176,8 @@ app.use((req, res) => {
 // 8. 启动服务、后台定时任务与优雅停机（SIGINT / SIGTERM 完整回收连接池）
 if (require.main === module) {
   const httpServer = app.listen(PORT, () => {
+    pruneOldLogs();
+    logSystemEvent('info', 'lifecycle', `Backend server started on port ${PORT}`);
     console.log(`Tracker System App Backend running at http://localhost:${PORT}`);
   });
 
@@ -200,7 +211,15 @@ if (require.main === module) {
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   process.on('unhandledRejection', (reason) => {
-    console.error('[Unhandled Promise Rejection]', reason instanceof Error ? reason.message : reason);
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    console.error('[Unhandled Promise Rejection]', msg);
+    logSystemEvent('error', 'unhandled_rejection', msg, {
+      stack: reason instanceof Error ? reason.stack : null,
+    });
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[Uncaught Exception]', err.message);
+    logSystemEvent('error', 'uncaught_exception', err.message, { stack: err.stack || null });
   });
 }
 

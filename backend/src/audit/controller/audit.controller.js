@@ -5,6 +5,7 @@
 const auditDb = require('../db/audit.db');
 const { toAuditLogDto } = require('../model/audit.model');
 const { sendSafeError } = require('../../middleware/security');
+const { readRecentSystemLogs } = require('../../services/systemLogger.service');
 
 // 1. 分页查询审计日志
 async function getAuditLogs(req, res) {
@@ -69,4 +70,20 @@ async function deleteAuditLog(req, res) {
   }
 }
 
-module.exports = { getAuditLogs, createAuditNote, deleteAuditLog };
+// 4. SuperAdmin 查询结构化系统运行日志（用于开发与生产快速排查报错/输出）
+async function getSystemDiagnosticsLogs(req, res) {
+  try {
+    const result = readRecentSystemLogs({
+      date: req.query.date,
+      level: req.query.level,
+      category: req.query.category,
+      search: req.query.search,
+      lines: req.query.lines || 150,
+    });
+    return res.json(result);
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
+module.exports = { getAuditLogs, createAuditNote, deleteAuditLog, getSystemDiagnosticsLogs };

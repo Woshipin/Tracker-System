@@ -15,8 +15,11 @@ function getSmtpConfig() {
   return { user, pass, host, port, from, configured: Boolean(user && pass) };
 }
 
-// 1. 发送 6 位重置密码验证码邮件到用户真实邮箱（Gmail / 任意 SMTP）
+// 1. 发送 6 位重置密码验证码邮件到用户真实邮箱（Gmail / 任意 SMTP；自动化测试 NODE_ENV=test 下自动跳过真实外发）
 async function sendPasswordResetEmail({ to, fullName, code }) {
+  if (process.env.NODE_ENV === 'test') {
+    return { sent: false, reason: 'TEST_MODE_SKIPPED' };
+  }
   const cfg = getSmtpConfig();
   if (!cfg.configured) {
     return { sent: false, reason: 'SMTP_NOT_CONFIGURED' };

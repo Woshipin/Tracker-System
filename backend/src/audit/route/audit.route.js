@@ -18,6 +18,14 @@ router.get(
   ctrl.getAuditLogs
 );
 
+router.get(
+  '/system-logs',
+  verifyAccessToken,
+  requireRole('superadmin'),
+  requirePageAccess('admin_audit'),
+  ctrl.getSystemDiagnosticsLogs
+);
+
 // 2. 删除审计日志（仅限 SuperAdmin，校验 UUID）
 router.delete(
   '/:id',
