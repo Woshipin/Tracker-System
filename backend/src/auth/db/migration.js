@@ -46,6 +46,9 @@ async function runAuthMigration() {
     await client.query(
       'ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
     );
+    await client.query(
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_quota_override INTEGER;'
+    );
 
     // 3. 密码重置验证码表（含 failed_attempts 暴力破解锁定计数）
     await client.query(`

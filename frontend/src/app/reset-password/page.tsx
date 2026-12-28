@@ -12,15 +12,19 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
 import { PreferenceControls } from '@/components/PreferenceControls';
+import { useAuth } from '@/components/AuthProvider';
+import { BrandLoader } from '@/components/BrandLoader';
 
 export default function ResetPasswordPage() {
   const router = useRouter();
+  const { user, loading: authLoading } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   const [step, setStep] = useState<1 | 2>(1);
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCodeHint, setDevCodeHint] = useState('');
+  const [emailSentReal, setEmailSentReal] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -47,9 +51,18 @@ export default function ResetPasswordPage() {
       if (res.devVerificationCode) {
         setDevCodeHint(res.devVerificationCode);
         setCode(res.devVerificationCode);
+      } else {
+        setDevCodeHint('');
+        setCode('');
       }
+      setEmailSentReal(Boolean(res.emailSent));
       setStep(2);
-      showSuccess('Verification Code Sent', res.message || 'Check Your Verification Code Below.');
+      showSuccess(
+        'Verification Code Sent',
+        res.emailSent
+          ? `A 6-Digit Verification Code has been sent to ${email.trim()}. Please check your Gmail inbox.`
+          : res.message || 'Check Your Email Or Local Code Below.'
+      );
     } catch (err: any) {
       showError('Reset Request Failed', err.message || 'Could Not Send Verification Code.');
     } finally {
@@ -90,6 +103,10 @@ export default function ResetPasswordPage() {
       setSubmitting(false);
     }
   };
+
+  if (authLoading || user) {
+    return <BrandLoader label="Redirecting To Workspace..." />;
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center p-5 sm:p-8 bg-[#F7F8FA] relative">
@@ -150,10 +167,15 @@ export default function ResetPasswordPage() {
               </LoadingButton>
             </form>
           ) : (
-            <form onSubmit={handleResetPassword} noValidate className="space-y-4">
+            <form key="step-2-reset-form" onSubmit={handleResetPassword} autoComplete="off" noValidate className="space-y-4">
+              {emailSentReal && (
+                <div className="p-3 rounded-xl bg-[#ECFDF5] dark:bg-emerald-950/35 border border-[#A7F3D0] dark:border-emerald-500/40 text-xs text-[#065F46] dark:text-emerald-300">
+                  Verification code sent to <strong>{email}</strong>. Please check your Gmail inbox (or Spam folder).
+                </div>
+              )}
               {devCodeHint && (
                 <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-xs text-[#0F172A]">
-                  Local Verification Code:{' '}
+                  Local Dev Code (SMTP not configured):{' '}
                   <strong className="font-mono text-sm tracking-wider">{devCodeHint}</strong>
                 </div>
               )}
@@ -162,14 +184,19 @@ export default function ResetPasswordPage() {
                   6-Digit Verification Code *
                 </label>
                 <input
+                  key="otp-code-input"
+                  name="otpVerificationCode"
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
                   value={code}
                   onChange={(e) => {
-                    setCode(e.target.value);
+                    setCode(e.target.value.replace(/\D/g, '').slice(0, 6));
                     setErrors((p) => ({ ...p, code: '' }));
                   }}
-                  placeholder="Enter 6-Digit Code"
-                  className={`ledger-input font-mono tabular-nums ${
+                  placeholder="Enter 6-Digit Code From Gmail"
+                  className={`ledger-input font-mono tabular-nums tracking-widest ${
                     errors.code ? 'ledger-input-error' : ''
                   }`}
                 />

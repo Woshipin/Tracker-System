@@ -4,7 +4,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   apiRequest,
   clearLastActivity,
@@ -19,6 +19,8 @@ import { useAlert } from './AlertProvider';
 
 // 1 小时空闲自动登出阈值（60 分钟 = 3,600,000 毫秒）
 const IDLE_TIMEOUT_MS = 60 * 60 * 1000;
+const PUBLIC_PATHS = new Set(['/', '/login', '/register', '/reset-password', '/plans']);
+const AUTH_ONLY_PATHS = new Set(['/login', '/register', '/reset-password']);
 
 export interface UserProfile {
   id: string;
@@ -92,6 +94,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname() || '/';
   const { showError } = useAlert();
 
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -197,6 +200,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshUser();
   }, [refreshUser]);
 
+  // 5b. 全局路由保护：已登录禁止回到 Login/Register/Reset-Password；未登录禁止通过 URL 访问任何受保护页面
+  useEffect(() => {
+    if (loading) return;
+    const isPublic = PUBLIC_PATHS.has(pathname) || pathname.startsWith('/pay/');
+    if (user && AUTH_ONLY_PATHS.has(pathname)) {
+      router.replace('/dashboard');
+    } else if (!user && !isPublic) {
+      router.replace('/login');
+    }
+  }, [loading, user, pathname, router]);
+
   // 6. 监听用户交互事件并执行 1 小时无操作自动登出检测
   useEffect(() => {
     if (!user) return;
@@ -277,7 +291,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!user) return false;
       if (user.role === 'superadmin') return true;
       const found = allowedPages.find((p) => p.pageKey === pageKey);
-      return found ? found.canAccess : true;
+      return Boolean(found?.canAccess);
     },
     [user, allowedPages]
   );

@@ -22,7 +22,22 @@ router.get(
   ctrl.searchFriendAccounts
 );
 
-// 2. 后台用户管理 CRUD（同时校验管理员身份与 admin_users 页面开关权限，防绕过 UI 直接请求 API）
+// 2. 后台用户管理 CRUD 与 AI 配额覆盖（同时校验管理员身份与 admin_users / admin_roles 页面开关权限）
+router.get(
+  '/ai-quotas',
+  verifyAccessToken,
+  requireRole('superadmin', 'admin'),
+  requireAnyPageAccess('admin_users', 'admin_roles'),
+  ctrl.listUserAiQuotas
+);
+router.patch(
+  '/:id/ai-quota',
+  verifyAccessToken,
+  requireRole('superadmin', 'admin'),
+  requireAnyPageAccess('admin_users', 'admin_roles'),
+  validateUuidParam('id'),
+  ctrl.updateUserAiQuota
+);
 router.get('/', verifyAccessToken, requireRole('superadmin', 'admin'), requirePageAccess('admin_users'), ctrl.listUsers);
 router.post('/', verifyAccessToken, requireRole('superadmin', 'admin'), requirePageAccess('admin_users'), ctrl.createUser);
 router.patch(

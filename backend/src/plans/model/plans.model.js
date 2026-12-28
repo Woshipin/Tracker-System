@@ -4,8 +4,10 @@
 
 const {
   DEFAULT_WORKSPACE_PAGE_KEYS,
+  DEFAULT_SYSTEM_FUNCTION_KEYS,
   LEGACY_PLAN_ROLES,
   sanitizeAllowedPages,
+  sanitizeAllowedFunctions,
 } = require('../../services/entitlements.service');
 
 const ROLE_TIER_LABELS = {
@@ -22,6 +24,9 @@ function toPlanDto(row) {
   const allowedPages = Array.isArray(row.allowed_pages)
     ? sanitizeAllowedPages(row.allowed_pages, { fallbackToAll: false })
     : [...DEFAULT_WORKSPACE_PAGE_KEYS];
+  const allowedFunctions = Array.isArray(row.allowed_functions)
+    ? sanitizeAllowedFunctions(row.allowed_functions, { fallbackToAll: false })
+    : [...DEFAULT_SYSTEM_FUNCTION_KEYS];
 
   return {
     id: row.id,
@@ -41,6 +46,9 @@ function toPlanDto(row) {
     allowedPages,
     allowedPagesCount: allowedPages.length,
     totalWorkspacePages: DEFAULT_WORKSPACE_PAGE_KEYS.length,
+    allowedFunctions,
+    allowedFunctionsCount: allowedFunctions.length,
+    totalSystemFunctions: DEFAULT_SYSTEM_FUNCTION_KEYS.length,
     sortOrder: Number(row.sort_order),
     updatedAt: row.updated_at,
   };

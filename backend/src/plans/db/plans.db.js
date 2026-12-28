@@ -3,7 +3,7 @@
  */
 
 const pool = require('../../config/db');
-const { sanitizeAllowedPages } = require('../../services/entitlements.service');
+const { sanitizeAllowedPages, sanitizeAllowedFunctions } = require('../../services/entitlements.service');
 
 // 1. 查询套餐列表（支持搜索和状态筛选）
 async function listPlans({ search = '', status = '', includeInactive = true } = {}) {
@@ -88,6 +88,19 @@ async function updatePlanAllowedPages(id, allowedPages) {
   return rows[0] || null;
 }
 
+async function updatePlanAllowedFunctions(id, allowedFunctions) {
+  const clean = sanitizeAllowedFunctions(allowedFunctions, { fallbackToAll: false });
+  const { rows } = await pool.query(
+    `UPDATE plans
+     SET allowed_functions = $1::jsonb,
+         updated_at = NOW()
+     WHERE id = $2
+     RETURNING *`,
+    [JSON.stringify(clean), id]
+  );
+  return rows[0] || null;
+}
+
 // 4. 新增无限自定义套餐（默认角色解耦 mapped_role = 'custom'，自带独立 allowed_pages）
 async function createPlan(fields) {
   const slug =
@@ -134,5 +147,6 @@ module.exports = {
   createPlan,
   updatePlan,
   updatePlanAllowedPages,
+  updatePlanAllowedFunctions,
   deletePlan,
 };

@@ -8,6 +8,7 @@ const { insertAuditLog } = require('../../audit/db/audit.db');
 const { cacheDelPrefix } = require('../../config/cache');
 const {
   WORKSPACE_PAGES,
+  SYSTEM_FUNCTIONS,
   sanitizeAllowedPages,
   invalidateEntitlementsCache,
 } = require('../../services/entitlements.service');
@@ -25,6 +26,7 @@ async function getPlans(req, res) {
     return res.json({
       plans: rows.map(toPlanDto),
       workspacePages: WORKSPACE_PAGES,
+      systemFunctions: SYSTEM_FUNCTIONS,
     });
   } catch (err) {
     return sendSafeError(res, err, 'Failed To Load Plans.');
@@ -227,6 +229,88 @@ async function togglePlanPageAccess(req, res) {
   }
 }
 
+// 3c. 单独切换某个套餐对单个系统功能（Function）的开关
+async function togglePlanFunctionAccess(req, res) {
+  try {
+    const { id } = req.params;
+    const { functionKey, canAccess } = req.body || {};
+
+    if (!functionKey || typeof canAccess !== 'boolean') {
+      return res.status(400).json({ error: 'Function Key And Access Flag Are Required.' });
+    }
+
+    const existing = await plansDb.findPlanById(id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Plan Not Found.' });
+    }
+
+    const currentFns = new Set(toPlanDto(existing).allowedFunctions);
+    if (canAccess) {
+      currentFns.add(String(functionKey).trim());
+    } else {
+      currentFns.delete(String(functionKey).trim());
+    }
+
+    const updated = await plansDb.updatePlanAllowedFunctions(id, Array.from(currentFns));
+    await invalidateEntitlementsCache();
+    const dto = toPlanDto(updated);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Plans',
+      action: 'Permission',
+      target: `${dto.name} -> fn:${functionKey}`,
+      details: `Set function access for plan ${dto.name} on ${functionKey} to ${canAccess ? 'Allowed' : 'Blocked'}.`,
+    });
+
+    return res.json({
+      message: `Updated ${dto.name} Function (${functionKey}).`,
+      plan: dto,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Toggle Plan Function.');
+  }
+}
+
+// 3d. 直接在 Role & Access Settings 修改某个套餐的每月 AI 次数上限（-1 表示无限）
+async function updatePlanQuota(req, res) {
+  try {
+    const { id } = req.params;
+    const rawLimit = req.body?.aiMonthlyLimit;
+    const parsed = parseInt(String(rawLimit), 10);
+    if (Number.isNaN(parsed) || parsed < -1) {
+      return res.status(400).json({ error: 'AI Monthly Limit Must Be -1 (Unlimited) Or >= 0.' });
+    }
+
+    const updated = await plansDb.updatePlan(id, { aiMonthlyLimit: parsed });
+    if (!updated) {
+      return res.status(404).json({ error: 'Plan Not Found.' });
+    }
+
+    await invalidateEntitlementsCache();
+    const dto = toPlanDto(updated);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Plans',
+      action: 'Updated',
+      target: `Plan ${dto.name} AI Quota`,
+      details: `Updated ${dto.name} monthly AI quota to ${parsed < 0 ? 'Unlimited' : parsed}.`,
+    });
+
+    return res.json({
+      message: `Updated ${dto.name} Monthly AI Quota (${parsed < 0 ? 'Unlimited' : `${parsed} / mo`}).`,
+      plan: dto,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Update Plan AI Quota.');
+  }
+}
+
 // 4. 删除套餐（保护系统兜底内置 Free Plan 不可误删，自定义套餐可随时删除）
 async function deletePlanById(req, res) {
   try {
@@ -264,5 +348,7 @@ module.exports = {
   createNewPlan,
   updatePlanSettings,
   togglePlanPageAccess,
+  togglePlanFunctionAccess,
+  updatePlanQuota,
   deletePlanById,
 };

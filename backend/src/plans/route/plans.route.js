@@ -41,6 +41,22 @@ router.patch(
   validateUuidParam('id'),
   ctrl.togglePlanPageAccess
 );
+router.patch(
+  '/:id/functions',
+  verifyAccessToken,
+  requireRole('superadmin', 'admin'),
+  requireAnyPageAccess('admin_plans', 'admin_roles'),
+  validateUuidParam('id'),
+  ctrl.togglePlanFunctionAccess
+);
+router.patch(
+  '/:id/quota',
+  verifyAccessToken,
+  requireRole('superadmin', 'admin'),
+  requireAnyPageAccess('admin_plans', 'admin_roles'),
+  validateUuidParam('id'),
+  ctrl.updatePlanQuota
+);
 router.delete(
   '/:id',
   verifyAccessToken,

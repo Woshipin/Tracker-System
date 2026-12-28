@@ -3,6 +3,7 @@
  */
 
 const bcrypt = require('bcryptjs');
+const pool = require('../../config/db');
 const usersDb = require('../db/users.db');
 const authDb = require('../../auth/db/auth.db');
 const { validateStrongPassword } = require('../../auth/controller/auth.controller');
@@ -250,4 +251,119 @@ async function deleteUser(req, res) {
   }
 }
 
-module.exports = { searchFriendAccounts, listUsers, createUser, updateUser, deleteUser };
+// 6. 在 Role & Access Settings 查询各账号 AI 使用次数与自定义上限
+async function listUserAiQuotas(req, res) {
+  try {
+    const search = String(req.query.search || '').trim();
+    const billingMonth = new Date().toISOString().slice(0, 7);
+    const params = [billingMonth];
+    let where = '';
+    if (search) {
+      params.push(`%${search}%`);
+      where = `WHERE (u.full_name ILIKE $2 OR u.email ILIKE $2 OR u.role ILIKE $2)`;
+    }
+
+    const { rows } = await pool.query(
+      `SELECT u.id, u.full_name, u.email, u.role, u.status, u.ai_quota_override,
+              COALESCE(p.name, 'Free Plan') AS plan_name,
+              COALESCE(p.ai_monthly_limit, 5) AS plan_ai_limit,
+              COALESCE(usage.used, 0)::int AS used_this_month
+       FROM users u
+       LEFT JOIN LATERAL (
+         SELECT s.plan_id FROM subscriptions s
+         WHERE s.user_id = u.id AND LOWER(s.status) = 'active'
+         ORDER BY s.created_at DESC LIMIT 1
+       ) sub ON TRUE
+       LEFT JOIN plans p ON p.id = sub.plan_id
+       LEFT JOIN (
+         SELECT user_id, COUNT(*)::int AS used
+         FROM ai_usage_logs
+         WHERE billing_month = $1
+         GROUP BY user_id
+       ) usage ON usage.user_id = u.id
+       ${where}
+       ORDER BY CASE WHEN u.role = 'superadmin' THEN 0 WHEN u.role = 'admin' THEN 1 ELSE 2 END, u.created_at ASC
+       LIMIT 100`,
+      params
+    );
+
+    const accounts = rows.map((r) => {
+      const isSuperAdmin = r.role === 'superadmin';
+      const hasOverride = !isSuperAdmin && r.ai_quota_override !== null && r.ai_quota_override !== undefined;
+      const planLimit = r.role === 'admin' ? -1 : Number(r.plan_ai_limit ?? 5);
+      const effectiveLimit = isSuperAdmin ? -1 : hasOverride ? Number(r.ai_quota_override) : planLimit;
+      return {
+        id: r.id,
+        fullName: r.full_name,
+        email: r.email,
+        role: r.role,
+        status: r.status,
+        planName: isSuperAdmin ? 'Super Admin' : r.role === 'admin' ? 'Admin' : r.plan_name,
+        usedThisMonth: Number(r.used_this_month || 0),
+        planAiLimit: planLimit,
+        aiQuotaOverride: hasOverride ? Number(r.ai_quota_override) : null,
+        effectiveLimit,
+      };
+    });
+
+    return res.json({ billingMonth, accounts });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Load Account AI Quotas.');
+  }
+}
+
+// 7. 设置单个账号的每月 AI 使用次数覆盖（null 恢复套餐默认，-1 设为无限，>= 0 设为指定次数；Super Admin 受保护不可修改）
+async function updateUserAiQuota(req, res) {
+  try {
+    const { id } = req.params;
+    const target = await usersDb.findUserById(id);
+    if (!target) return res.status(404).json({ error: 'User Not Found.' });
+    if (target.role === 'superadmin') {
+      return res.status(403).json({ error: 'Super Admin Always Has Unlimited Access And Cannot Be Restricted.' });
+    }
+
+    const raw = req.body?.aiQuotaOverride;
+    let nextVal = null;
+    if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
+      const parsed = parseInt(String(raw), 10);
+      if (Number.isNaN(parsed) || parsed < -1) {
+        return res.status(400).json({ error: 'AI Quota Override Must Be Empty (Plan Default), -1 (Unlimited), Or >= 0.' });
+      }
+      nextVal = parsed;
+    }
+
+    await pool.query('UPDATE users SET ai_quota_override = $1, updated_at = NOW() WHERE id = $2', [nextVal, id]);
+    await invalidateAuthCache(id);
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Roles',
+      action: 'Updated',
+      target: `AI Quota ${target.email}`,
+      details: `Set per-account AI quota override for ${target.email} to ${
+        nextVal === null ? 'Plan Default' : nextVal < 0 ? 'Unlimited' : nextVal
+      }.`,
+    });
+
+    return res.json({
+      message: `Updated AI Quota For ${target.full_name} (${
+        nextVal === null ? 'Plan Default' : nextVal < 0 ? 'Unlimited' : `${nextVal} / mo`
+      }).`,
+      aiQuotaOverride: nextVal,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Update Account AI Quota.');
+  }
+}
+
+module.exports = {
+  searchFriendAccounts,
+  listUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+  listUserAiQuotas,
+  updateUserAiQuota,
+};

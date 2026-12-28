@@ -445,7 +445,7 @@ export default function NotificationsPage() {
             </div>
           ) : (
             <>
-              <div className="divide-y divide-[#F1F5F9] dark:divide-[#243045]">
+              <div className="flex flex-col">
                 {items.map((n) => {
                   const isHighlighted = highlightedNotifId === n.id;
                   const isChecked = Boolean(selectedReadIds[n.id]);
@@ -458,12 +458,12 @@ export default function NotificationsPage() {
                       onClick={() => {
                         if (isHighlighted) setHighlightedNotifId(null);
                       }}
-                      className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
+                      className={`px-4 sm:px-5 py-4 border-b border-[#F1F5F9] dark:border-[#243045] last:border-b-0 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
                         isHighlighted
                           ? 'bg-amber-50/80 dark:bg-amber-950/35 ring-2 ring-inset ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.35)]'
                           : n.isRead
                           ? 'bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60'
-                          : 'bg-[#FEF2F2]/35 dark:bg-red-950/20 hover:bg-[#FEF2F2]/60 dark:hover:bg-red-950/35'
+                          : 'bg-sky-50/80 dark:bg-slate-800/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       <div className="flex items-start gap-3 min-w-0 flex-1">

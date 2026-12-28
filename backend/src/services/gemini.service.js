@@ -29,12 +29,11 @@ function getActiveAiProviderInfo() {
   return { provider: 'pollinations_free', model: 'openai-free' };
 }
 
-// 3. 查询用户当月 AI 额度状态
+// 3. 查询用户当月 AI 额度状态（Super Admin 恒定无限；其余账号支持单账号 ai_quota_override 覆盖套餐默认配额）
 async function getUserAiQuotaStatus(userId, userRole) {
   const billingMonth = getCurrentBillingMonth();
 
-  // Super Admin 与 Admin 拥有无限 AI 额度
-  if (userRole === 'superadmin' || userRole === 'admin') {
+  if (userRole === 'superadmin') {
     const usedRes = await pool.query(
       'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',
       [userId, billingMonth]
@@ -45,18 +44,23 @@ async function getUserAiQuotaStatus(userId, userRole) {
       limit: -1,
       remaining: -1,
       isUnlimited: true,
-      planName: userRole === 'superadmin' ? 'Super Admin' : 'Admin',
+      planName: 'Super Admin',
       provider: getActiveAiProviderInfo(),
     };
   }
 
-  // 方案 B：直接通过统一权益引擎读取用户当前生效套餐（兼容任意新增自定义套餐）
-  const plan = await getUserEffectivePlan(userId, userRole);
-  const limit = Number(plan.aiMonthlyLimit);
-  const usedRes = await pool.query(
-    'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',
-    [userId, billingMonth]
-  );
+  const [plan, userOverrideRes, usedRes] = await Promise.all([
+    userRole === 'admin' ? Promise.resolve(null) : getUserEffectivePlan(userId, userRole),
+    pool.query('SELECT ai_quota_override FROM users WHERE id = $1 LIMIT 1', [userId]),
+    pool.query(
+      'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',
+      [userId, billingMonth]
+    ),
+  ]);
+
+  const overrideVal = userOverrideRes.rows[0]?.ai_quota_override;
+  const hasOverride = overrideVal !== null && overrideVal !== undefined;
+  const limit = hasOverride ? Number(overrideVal) : userRole === 'admin' ? -1 : Number(plan.aiMonthlyLimit);
   const used = usedRes.rows[0]?.used || 0;
   const isUnlimited = limit < 0;
 
@@ -66,8 +70,9 @@ async function getUserAiQuotaStatus(userId, userRole) {
     limit,
     remaining: isUnlimited ? -1 : Math.max(0, limit - used),
     isUnlimited,
-    planId: plan.id,
-    planName: plan.name,
+    hasOverride,
+    planId: plan?.id || null,
+    planName: userRole === 'admin' ? 'Admin' : plan?.name || 'Free Plan',
     provider: getActiveAiProviderInfo(),
   };
 }
@@ -75,17 +80,25 @@ async function getUserAiQuotaStatus(userId, userRole) {
 // 4. 事务级原子校验并扣减一次 AI 使用次数（通过用户行锁 FOR UPDATE 彻底防止高并发超额刷用）
 async function assertAndConsumeAiQuota(userId, userRole, featureType) {
   const billingMonth = getCurrentBillingMonth();
-  const isStaff = userRole === 'superadmin' || userRole === 'admin';
-  const plan = isStaff ? null : await getUserEffectivePlan(userId, userRole);
-  const limit = isStaff ? -1 : Number(plan.aiMonthlyLimit);
-  const isUnlimited = limit < 0;
-  const planName = isStaff ? (userRole === 'superadmin' ? 'Super Admin' : 'Admin') : plan.name;
+  const isSuperAdmin = userRole === 'superadmin';
+  const plan = isSuperAdmin || userRole === 'admin' ? null : await getUserEffectivePlan(userId, userRole);
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     // 锁定当前用户行，使同一账号的并发 AI 请求串行排队核验额度
-    await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    const userRes = await client.query('SELECT id, ai_quota_override FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    const overrideVal = userRes.rows[0]?.ai_quota_override;
+    const hasOverride = !isSuperAdmin && overrideVal !== null && overrideVal !== undefined;
+    const limit = isSuperAdmin
+      ? -1
+      : hasOverride
+      ? Number(overrideVal)
+      : userRole === 'admin'
+      ? -1
+      : Number(plan.aiMonthlyLimit);
+    const isUnlimited = limit < 0;
+    const planName = isSuperAdmin ? 'Super Admin' : userRole === 'admin' ? 'Admin' : plan.name;
 
     const usedRes = await client.query(
       'SELECT COUNT(*)::int AS used FROM ai_usage_logs WHERE user_id = $1 AND billing_month = $2',

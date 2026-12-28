@@ -21,11 +21,11 @@ const INITIAL_PLANS = [
     sortOrder: 1,
     allowedPages: ALL_WORKSPACE_KEYS,
     features: [
-      'Full Expense & Income CRUD Ledger With Items Line',
-      '5 Free AI Receipt Scans & Analyses Per Month',
-      'Line-Item & Full Expense Friend Split Tagging',
-      'Instant Friend Payment & Overdue Notifications',
-      'Interactive Live Database Dashboard & Charts',
+      'Expense Tracker & Income Records (Items Line)',
+      '5 AI Receipt Scans & AI Assistant Analyses / Month',
+      'Friend Splits (Equal Multi-Friend) & Group Trips',
+      'Daily / Monthly / Yearly Budgets & Recurring Bills',
+      'Live Dashboard, Notifications & LHDN Tax Reports',
     ],
   },
   {
@@ -41,10 +41,10 @@ const INITIAL_PLANS = [
     allowedPages: ALL_WORKSPACE_KEYS,
     features: [
       'Everything In Free Plan, Plus:',
-      '100 AI Receipt & Income Slip Scans Per Month',
-      'Persistent AI Financial Analysis Chatbot History',
-      'Official Downloadable Subscription Receipts',
-      'Optional Card Vault For Seamless Auto-Subscription',
+      '100 AI Receipt Scans & AI Assistant Analyses / Month',
+      'Persistent AI Assistant Chat History & Function Calling',
+      'Excel (.xlsx) & LHDN PDF Financial Reports Export',
+      'Saved Payment Cards & Auto-Renew Subscription Protection',
     ],
   },
   {
@@ -60,10 +60,10 @@ const INITIAL_PLANS = [
     allowedPages: ALL_WORKSPACE_KEYS,
     features: [
       'Everything In Premium Plan, Plus:',
-      'Unlimited AI Receipt & Income Slip Scans',
-      'Unlimited Deep AI Financial Health & Chat Sessions',
-      'Priority Auto-Renewal Billing Protection',
-      'Multi-Currency Tracking & Full Friend Records',
+      'Unlimited AI Receipt Scans & AI Assistant Analyses',
+      'Full Multi-Currency Live FX & LHDN Tax Relief Tags',
+      'Group Trips Smart Debt Simplification & DuitNow QR',
+      'Priority Auto-Renewal Protection & Full Friend Records',
     ],
   },
 ];
@@ -95,8 +95,9 @@ async function runPlansMigration() {
       );
     `);
 
-    // 2. 兼容已有数据库：补充 allowed_pages 字段并将 mapped_role 默认值改为 custom（角色解耦）
+    // 2. 兼容已有数据库：补充 allowed_pages 与 allowed_functions 字段并将 mapped_role 默认值改为 custom（角色解耦）
     await client.query('ALTER TABLE plans ADD COLUMN IF NOT EXISTS allowed_pages JSONB;');
+    await client.query('ALTER TABLE plans ADD COLUMN IF NOT EXISTS allowed_functions JSONB;');
     await client.query("ALTER TABLE plans ALTER COLUMN mapped_role SET DEFAULT 'custom';");
 
     await client.query('CREATE INDEX IF NOT EXISTS idx_plans_sort ON plans(sort_order ASC, monthly_price ASC);');

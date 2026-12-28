@@ -25,10 +25,11 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
 import { PreferenceControls } from '@/components/PreferenceControls';
+import { BrandLoader } from '@/components/BrandLoader';
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { setSessionFromPayload } = useAuth();
+  const { user, loading: authLoading, setSessionFromPayload } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 注册表单状态（按要求仅包含 User Name、Email、Password）
@@ -118,6 +119,10 @@ export default function RegisterPage() {
     }
   };
 
+  if (authLoading || user) {
+    return <BrandLoader label="Redirecting To Workspace..." />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F8FA]">
       {/* 5. 左侧现代化品牌设计画布 */}
@@ -179,7 +184,11 @@ export default function RegisterPage() {
               },
             ].map((item) => {
               const Icon = item.icon;
-              return (
+              if (authLoading || user) {
+    return <BrandLoader label="Redirecting To Workspace..." />;
+  }
+
+  return (
                 <div
                   key={item.title}
                   className="flex items-start gap-3.5 p-3.5 rounded-2xl bg-white/85 border border-[#E2E8F0] shadow-2xs"

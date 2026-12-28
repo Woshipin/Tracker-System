@@ -18,6 +18,20 @@ const WORKSPACE_PAGE_KEY_SET = new Set(WORKSPACE_PAGES.map((p) => p.pageKey));
 const DEFAULT_WORKSPACE_PAGE_KEYS = WORKSPACE_PAGES.map((p) => p.pageKey);
 const LEGACY_PLAN_ROLES = ['normal_user', 'premium_user', 'luxury_user'];
 
+// 1b. 系统页面功能权限清单（可在 Role & Access Settings 按套餐独立勾选）
+const SYSTEM_FUNCTIONS = [
+  { functionKey: 'create', functionLabel: 'Add / Create Records' },
+  { functionKey: 'edit', functionLabel: 'Edit / Update Records' },
+  { functionKey: 'delete', functionLabel: 'Delete Records' },
+  { functionKey: 'view', functionLabel: 'View Details & Ledger' },
+  { functionKey: 'export', functionLabel: 'Export Excel (.xlsx) & PDF' },
+  { functionKey: 'ai_scan', functionLabel: 'AI Receipt & Income OCR Scan' },
+  { functionKey: 'ai_chat', functionLabel: 'AI Assistant Chat & Tools' },
+  { functionKey: 'split_tag', functionLabel: 'Friend Splits & Group Settle' },
+];
+const SYSTEM_FUNCTION_KEY_SET = new Set(SYSTEM_FUNCTIONS.map((f) => f.functionKey));
+const DEFAULT_SYSTEM_FUNCTION_KEYS = SYSTEM_FUNCTIONS.map((f) => f.functionKey);
+
 // 2. 清洗并校验套餐的 allowed_pages 数组（过滤非法 key，按标准顺序去重）
 function sanitizeAllowedPages(input, { fallbackToAll = true } = {}) {
   if (!Array.isArray(input)) {
@@ -29,6 +43,18 @@ function sanitizeAllowedPages(input, { fallbackToAll = true } = {}) {
       .filter((k) => WORKSPACE_PAGE_KEY_SET.has(k))
   );
   return DEFAULT_WORKSPACE_PAGE_KEYS.filter((k) => picked.has(k));
+}
+
+function sanitizeAllowedFunctions(input, { fallbackToAll = true } = {}) {
+  if (!Array.isArray(input)) {
+    return fallbackToAll ? [...DEFAULT_SYSTEM_FUNCTION_KEYS] : [];
+  }
+  const picked = new Set(
+    input
+      .map((k) => String(k || '').trim())
+      .filter((k) => SYSTEM_FUNCTION_KEY_SET.has(k))
+  );
+  return DEFAULT_SYSTEM_FUNCTION_KEYS.filter((k) => picked.has(k));
 }
 
 // 3. 立即失效单用户或全站权益缓存
@@ -44,7 +70,7 @@ async function invalidateEntitlementsCache(userId = null) {
 async function getUserEffectivePlan(userId, userRole) {
   if (userId) {
     const subRes = await pool.query(
-      `SELECT p.id, p.slug, p.name, p.mapped_role, p.ai_monthly_limit, p.allowed_pages, p.is_active
+      `SELECT p.id, p.slug, p.name, p.mapped_role, p.ai_monthly_limit, p.allowed_pages, p.allowed_functions, p.is_active
        FROM subscriptions s
        JOIN plans p ON p.id = s.plan_id
        WHERE s.user_id = $1 AND LOWER(s.status) = 'active'
@@ -63,6 +89,9 @@ async function getUserEffectivePlan(userId, userRole) {
         allowedPages: Array.isArray(row.allowed_pages)
           ? sanitizeAllowedPages(row.allowed_pages, { fallbackToAll: false })
           : [...DEFAULT_WORKSPACE_PAGE_KEYS],
+        allowedFunctions: Array.isArray(row.allowed_functions)
+          ? sanitizeAllowedFunctions(row.allowed_functions, { fallbackToAll: false })
+          : [...DEFAULT_SYSTEM_FUNCTION_KEYS],
         fromSubscription: true,
       };
     }
@@ -70,7 +99,7 @@ async function getUserEffectivePlan(userId, userRole) {
 
   if (LEGACY_PLAN_ROLES.includes(userRole)) {
     const rolePlanRes = await pool.query(
-      `SELECT id, slug, name, mapped_role, ai_monthly_limit, allowed_pages
+      `SELECT id, slug, name, mapped_role, ai_monthly_limit, allowed_pages, allowed_functions
        FROM plans
        WHERE mapped_role = $1
        ORDER BY is_active DESC, sort_order ASC, created_at ASC
@@ -88,13 +117,16 @@ async function getUserEffectivePlan(userId, userRole) {
         allowedPages: Array.isArray(row.allowed_pages)
           ? sanitizeAllowedPages(row.allowed_pages, { fallbackToAll: false })
           : [...DEFAULT_WORKSPACE_PAGE_KEYS],
+        allowedFunctions: Array.isArray(row.allowed_functions)
+          ? sanitizeAllowedFunctions(row.allowed_functions, { fallbackToAll: false })
+          : [...DEFAULT_SYSTEM_FUNCTION_KEYS],
         fromSubscription: false,
       };
     }
   }
 
   const freeRes = await pool.query(
-    `SELECT id, slug, name, mapped_role, ai_monthly_limit, allowed_pages
+    `SELECT id, slug, name, mapped_role, ai_monthly_limit, allowed_pages, allowed_functions
      FROM plans
      WHERE slug = 'free'
      ORDER BY sort_order ASC
@@ -111,6 +143,9 @@ async function getUserEffectivePlan(userId, userRole) {
       allowedPages: Array.isArray(row.allowed_pages)
         ? sanitizeAllowedPages(row.allowed_pages, { fallbackToAll: false })
         : [...DEFAULT_WORKSPACE_PAGE_KEYS],
+      allowedFunctions: Array.isArray(row.allowed_functions)
+        ? sanitizeAllowedFunctions(row.allowed_functions, { fallbackToAll: false })
+        : [...DEFAULT_SYSTEM_FUNCTION_KEYS],
       fromSubscription: false,
     };
   }
@@ -122,6 +157,7 @@ async function getUserEffectivePlan(userId, userRole) {
     mappedRole: 'normal_user',
     aiMonthlyLimit: 5,
     allowedPages: [...DEFAULT_WORKSPACE_PAGE_KEYS],
+    allowedFunctions: [...DEFAULT_SYSTEM_FUNCTION_KEYS],
     fromSubscription: false,
   };
 }
@@ -200,8 +236,11 @@ async function checkUserPageAccess(userId, userRole, pageKey) {
 module.exports = {
   WORKSPACE_PAGES,
   DEFAULT_WORKSPACE_PAGE_KEYS,
+  SYSTEM_FUNCTIONS,
+  DEFAULT_SYSTEM_FUNCTION_KEYS,
   LEGACY_PLAN_ROLES,
   sanitizeAllowedPages,
+  sanitizeAllowedFunctions,
   invalidateEntitlementsCache,
   getUserEffectivePlan,
   resolveUserPagePermissions,

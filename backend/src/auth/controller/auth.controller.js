@@ -13,6 +13,7 @@ const { resolveUserPagePermissions } = require('../../services/entitlements.serv
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { ACCESS_SECRET, SESSION_IDLE_TIMEOUT_MS, invalidateAuthCache } = require('../../middleware/protect');
 const { sendSafeError } = require('../../middleware/security');
+const { sendPasswordResetEmail } = require('../../services/mailer.service');
 
 // 1. JWT 密钥与有效期配置（生产环境强制强密钥校验）
 const rawRefreshSecret = (process.env.JWT_REFRESH_SECRET || '').trim();
@@ -479,8 +480,20 @@ async function forgotPassword(req, res) {
       details: 'Requested 6-digit CSPRNG password reset verification code.',
     });
 
-    const responsePayload = { message: genericMessage };
-    if (process.env.NODE_ENV !== 'production') {
+    const responsePayload = { message: genericMessage, emailSent: false };
+    try {
+      const mailResult = await sendPasswordResetEmail({
+        to: userRow.email,
+        fullName: userRow.full_name,
+        code,
+      });
+      responsePayload.emailSent = Boolean(mailResult?.sent);
+    } catch (mailErr) {
+      console.error('Password reset email delivery failed:', mailErr.message);
+    }
+
+    // 仅在未配置真实 SMTP 的本地开发模式下返回 devVerificationCode 方便测试；配置了 Gmail SMTP 后只发送到真实邮箱
+    if (!responsePayload.emailSent && process.env.NODE_ENV !== 'production') {
       responsePayload.devVerificationCode = code;
     }
     return res.json(responsePayload);

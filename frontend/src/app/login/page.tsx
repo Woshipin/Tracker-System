@@ -18,6 +18,7 @@ import {
   Bot,
   Activity,
   Crown,
+  Check,
 } from 'lucide-react';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { useAuth } from '@/components/AuthProvider';
@@ -25,12 +26,13 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
 import { PreferenceControls } from '@/components/PreferenceControls';
+import { BrandLoader } from '@/components/BrandLoader';
 
 const REMEMBER_EMAIL_KEY = 'tracker_remember_email';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { setSessionFromPayload } = useAuth();
+  const { user, loading: authLoading, setSessionFromPayload } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 登录表单状态（默认直接填入 Super Admin pin1@gmail.com 与密码；若勾选 Remember Me 则优先回填记住的邮箱）
@@ -99,6 +101,10 @@ export default function LoginPage() {
       setSubmitting(false);
     }
   };
+
+  if (authLoading || user) {
+    return <BrandLoader label="Redirecting To Workspace..." />;
+  }
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F8FA]">
@@ -276,15 +282,9 @@ export default function LoginPage() {
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-[#334155]">Password *</label>
-                  <Link
-                    href="/reset-password"
-                    className="text-xs font-semibold text-[#475569] hover:text-[#0F172A] transition"
-                  >
-                    Reset Password?
-                  </Link>
-                </div>
+                <label className="block text-xs font-semibold text-[#334155] mb-1.5">
+                  Password *
+                </label>
                 <PasswordInput
                   autoComplete="current-password"
                   value={password}
@@ -299,8 +299,8 @@ export default function LoginPage() {
                 {errors.password && <span className="field-error-text">{errors.password}</span>}
               </div>
 
-              {/* Remember Me 勾选框（自动记住邮箱） */}
-              <div className="flex items-center justify-between pt-0.5">
+              {/* Remember Me（带清晰边框勾选框）与 Forgot Password? 同行显示 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -312,11 +312,27 @@ export default function LoginPage() {
                         localStorage.removeItem(REMEMBER_EMAIL_KEY);
                       }
                     }}
-                    className="w-4 h-4 rounded border-[#CBD5E1] accent-[#0F172A] cursor-pointer"
+                    className="sr-only"
                   />
-                  <span className="text-xs font-medium text-[#334155]">Remember Me (Save Email)</span>
+                  <span
+                    className={`w-4 h-4 rounded border-2 flex items-center justify-center transition ${
+                      rememberMe
+                        ? 'bg-[#0F172A] border-[#0F172A] text-white dark:bg-[#1E293B] dark:border-[#E2E8F0] dark:text-white'
+                        : 'bg-white border-[#64748B] dark:bg-[#1E293B] dark:border-[#CBD5E1]'
+                    }`}
+                  >
+                    {rememberMe && <Check className="w-3 h-3 stroke-[3]" />}
+                  </span>
+                  <span className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+                    Remember Me (Save Email)
+                  </span>
                 </label>
-                <span className="text-[11px] font-medium text-[#94A3B8]">1h Auto Logout</span>
+                <Link
+                  href="/reset-password"
+                  className="text-xs font-semibold text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white transition"
+                >
+                  Forgot Password?
+                </Link>
               </div>
 
               <LoadingButton
