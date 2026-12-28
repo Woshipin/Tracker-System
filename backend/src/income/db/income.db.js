@@ -37,16 +37,16 @@ async function listUserIncome(
     const range = monthToDateRange(month);
     if (range) {
       params.push(range.start, range.endExclusive);
-      conditions.push(`i.income_date >= $${params.length - 1}::date AND i.income_date < $${params.length}::date`);
+      conditions.push(`i.date >= $${params.length - 1}::date AND i.date < $${params.length}::date`);
     }
   }
   if (startDate) {
     params.push(startDate.trim());
-    conditions.push(`i.income_date >= $${params.length}::date`);
+    conditions.push(`i.date >= $${params.length}::date`);
   }
   if (endDate) {
     params.push(endDate.trim());
-    conditions.push(`i.income_date <= $${params.length}::date`);
+    conditions.push(`i.date <= $${params.length}::date`);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;
@@ -63,8 +63,8 @@ async function listUserIncome(
     dataQuery = `
       SELECT * FROM income_records i
       ${where}
-        AND (i.income_date, i.created_at, i.id) < ($${p1}::date, $${p2}::timestamptz, $${p3}::uuid)
-      ORDER BY i.income_date DESC, i.created_at DESC, i.id DESC
+        AND (i.date, i.created_at, i.id) < ($${p1}::date, $${p2}::timestamptz, $${p3}::uuid)
+      ORDER BY i.date DESC, i.created_at DESC, i.id DESC
       LIMIT $${p4}
     `;
     dataParams = [...params, decodedCursor.d, decodedCursor.c, decodedCursor.id, safeLimit + 1];
@@ -72,7 +72,7 @@ async function listUserIncome(
     dataQuery = `
       SELECT * FROM income_records i
       ${where}
-      ORDER BY i.income_date DESC, i.created_at DESC, i.id DESC
+      ORDER BY i.date DESC, i.created_at DESC, i.id DESC
       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
     dataParams = [...params, safeLimit + 1, offset];
@@ -94,7 +94,7 @@ async function listUserIncome(
   const lastRow = records[records.length - 1];
   const nextCursor =
     hasMore && lastRow
-      ? encodeCursor({ d: formatPgDate(lastRow.income_date), c: lastRow.created_at, id: lastRow.id })
+      ? encodeCursor({ d: formatPgDate(lastRow.date), c: lastRow.created_at, id: lastRow.id })
       : null;
 
   const total = typeof totalVal === 'number' ? totalVal : records.length;
@@ -148,8 +148,9 @@ async function createIncomeRecord(userId, data) {
 
     const { rows } = await client.query(
       `INSERT INTO income_records (
-         user_id, income_name, category, reference, income_date, income_time,
-         original_total_price, total_tax, total_amount, source, currency, exchange_rate, base_amount_myr, notes
+         user_id, income_name, category, reference, date, time,
+         total_amount, original_total_price, total_tax, currency, notes,
+         entry_source, exchange_rate, base_amount_myr
        )
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        RETURNING *`,
@@ -160,14 +161,14 @@ async function createIncomeRecord(userId, data) {
         data.reference || '',
         data.date,
         data.time,
+        data.total_amount,
         data.original_total_price,
         data.total_tax,
-        data.total_amount,
-        data.source || 'manual',
         data.currency || 'MYR',
+        data.notes || '',
+        data.entry_source || data.source || 'manual',
         Number(data.exchange_rate || 1),
         Number(data.base_amount_myr || data.total_amount || 0),
-        data.notes || '',
       ]
     );
     const income = rows[0];
@@ -175,10 +176,10 @@ async function createIncomeRecord(userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO income_items (income_id, items_name, quantity, original_price, tax, total_price)
+        `INSERT INTO income_items (income_id, item_name, quantity, original_price, tax, total_price)
          VALUES ($1,$2,$3,$4,$5,$6)
          RETURNING *`,
-        [income.id, it.items_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [income.id, it.item_name ?? it.items_name ?? '', Math.max(1, Math.round(Number(it.quantity) || 1)), it.original_price, it.tax, it.total_price]
       );
       savedItems.push(itRes.rows[0]);
     }
@@ -211,16 +212,16 @@ async function updateIncomeRecord(id, userId, data) {
        SET income_name = $1,
            category = $2,
            reference = $3,
-           income_date = $4,
-           income_time = $5,
-           original_total_price = $6,
-           total_tax = $7,
-           total_amount = $8,
-           source = $9,
-           currency = $10,
-           exchange_rate = $11,
-           base_amount_myr = $12,
-           notes = $13,
+           date = $4,
+           time = $5,
+           total_amount = $6,
+           original_total_price = $7,
+           total_tax = $8,
+           currency = $9,
+           notes = $10,
+           entry_source = $11,
+           exchange_rate = $12,
+           base_amount_myr = $13,
            updated_at = NOW()
        WHERE id = $14 AND user_id = $15
        RETURNING *`,
@@ -228,16 +229,16 @@ async function updateIncomeRecord(id, userId, data) {
         data.income_name || existing.rows[0].income_name,
         data.category || existing.rows[0].category,
         data.reference ?? existing.rows[0].reference,
-        data.date || existing.rows[0].income_date,
-        data.time || existing.rows[0].income_time,
+        data.date || existing.rows[0].date,
+        data.time || existing.rows[0].time,
+        data.total_amount,
         data.original_total_price,
         data.total_tax,
-        data.total_amount,
-        data.source || existing.rows[0].source,
         data.currency || existing.rows[0].currency,
+        data.notes ?? existing.rows[0].notes,
+        data.entry_source || existing.rows[0].entry_source || 'manual',
         Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
         Number(data.base_amount_myr || data.total_amount || existing.rows[0].base_amount_myr || 0),
-        data.notes ?? existing.rows[0].notes,
         id,
         userId,
       ]
@@ -247,10 +248,10 @@ async function updateIncomeRecord(id, userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO income_items (income_id, items_name, quantity, original_price, tax, total_price)
+        `INSERT INTO income_items (income_id, item_name, quantity, original_price, tax, total_price)
          VALUES ($1,$2,$3,$4,$5,$6)
          RETURNING *`,
-        [id, it.items_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [id, it.item_name, it.quantity, it.original_price, it.tax, it.total_price]
       );
       savedItems.push(itRes.rows[0]);
     }

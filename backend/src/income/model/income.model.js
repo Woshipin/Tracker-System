@@ -1,18 +1,21 @@
 /**
- * 文件说明：收入模块数据模型格式化（含 items_line 产品明细行、多币种 MYR 换算与标准 YYYY-MM-DD 日期）
+ * 文件说明：收入模块数据模型格式化（id 优先，item_name 单数且字段顺序与前端表单/数据库 100% 一致，created_at/updated_at 在最后）
  */
 
 const { formatPgDate } = require('../../middleware/security');
 
 function toIncomeItemDto(it) {
+  const itemName = String(it.item_name ?? it.items_name ?? '').toLowerCase();
   return {
     id: it.id,
     income_id: it.income_id,
-    items_name: String(it.items_name || '').toLowerCase(),
-    quantity: Number(it.quantity || 1),
+    item_name: itemName,
+    items_name: itemName,
+    quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
     original_price: Number(it.original_price || 0),
     tax: Number(it.tax || 0),
     total_price: Number(it.total_price || 0),
+    created_at: it.created_at,
   };
 }
 
@@ -26,17 +29,18 @@ function toIncomeDto(row) {
     income_name: String(row.income_name || '').toLowerCase(),
     category: String(row.category || 'salary').toLowerCase(),
     reference: String(row.reference || '').toLowerCase(),
-    date: formatPgDate(row.income_date),
-    time: String(row.income_time || '00:00:00'),
+    date: formatPgDate(row.date),
+    time: String(row.time || '00:00:00'),
+    total_amount: totalAmount,
     original_total_price: Number(row.original_total_price || 0),
     total_tax: Number(row.total_tax || 0),
-    total_amount: totalAmount,
-    source: String(row.source || 'manual').toLowerCase(),
     currency: String(row.currency || 'MYR').toUpperCase(),
+    notes: String(row.notes || ''),
+    entry_source: String(row.entry_source || 'manual').toLowerCase(),
     exchange_rate: Number(row.exchange_rate || 1),
     base_amount_myr: Number(baseMyr.toFixed(2)),
-    notes: String(row.notes || ''),
     created_at: row.created_at,
+    updated_at: row.updated_at,
     items_line: (row.items_line || []).map(toIncomeItemDto),
   };
 }
@@ -46,9 +50,9 @@ function normalizeIncomePayload(body = {}) {
   const rawItems = Array.isArray(body.items_line) ? body.items_line : Array.isArray(body.items) ? body.items : [];
 
   const itemsLine = rawItems
-    .filter((it) => String(it.items_name ?? it.itemName ?? '').trim().length > 0)
+    .filter((it) => String(it.item_name ?? it.items_name ?? it.itemName ?? '').trim().length > 0)
     .map((it) => {
-      const qty = Math.max(0.01, Number(it.quantity ?? 1) || 1);
+      const qty = Math.max(1, Math.round(Number(it.quantity ?? 1) || 1));
       const originalPrice = Math.max(0, Number(it.original_price ?? it.unitPrice ?? 0) || 0);
       const tax = Math.max(0, Number(it.tax ?? 0) || 0);
       const computedTotal = Number((qty * originalPrice + tax).toFixed(2));
@@ -56,9 +60,11 @@ function normalizeIncomePayload(body = {}) {
         it.total_price !== undefined && it.total_price !== '' && Number(it.total_price) >= 0
           ? Number(Number(it.total_price).toFixed(2))
           : computedTotal;
+      const cleanName = String(it.item_name ?? it.items_name ?? it.itemName).trim().toLowerCase();
       return {
-        items_name: String(it.items_name ?? it.itemName).trim().toLowerCase(),
-        quantity: Number(qty.toFixed(2)),
+        item_name: cleanName,
+        items_name: cleanName,
+        quantity: qty,
         original_price: Number(originalPrice.toFixed(2)),
         tax: Number(tax.toFixed(2)),
         total_price: totalPrice,
@@ -94,14 +100,17 @@ function normalizeIncomePayload(body = {}) {
     reference: String(body.reference ?? body.referenceNo ?? '').trim().toLowerCase(),
     date: formatPgDate(body.date ?? body.incomeDate, formatPgDate(now)),
     time: String(body.time ?? body.incomeTime ?? now.toTimeString().slice(0, 8)).slice(0, 20),
+    total_amount: Number(totalAmount.toFixed(2)),
     original_total_price: Number(originalTotalPrice.toFixed(2)),
     total_tax: Number(totalTax.toFixed(2)),
-    total_amount: Number(totalAmount.toFixed(2)),
-    source: String(body.source ?? body.entrySource ?? 'manual').trim().toLowerCase().replace(/\s+/g, '_'),
     currency: String(body.currency || 'MYR').trim().toUpperCase(),
+    notes: String(body.notes || '').trim().toLowerCase(),
+    entry_source: String(body.entry_source ?? body.entrySource ?? body.source ?? 'manual')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '_'),
     exchange_rate: Number(body.exchange_rate || 1),
     base_amount_myr: Number(body.base_amount_myr || totalAmount),
-    notes: String(body.notes || '').trim().toLowerCase(),
     items_line: itemsLine,
   };
 }

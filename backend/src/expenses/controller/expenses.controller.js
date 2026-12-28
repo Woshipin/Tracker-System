@@ -8,7 +8,7 @@ const { assertAndConsumeAiQuota, scanExpenseReceipt } = require('../../services/
 const { parseQuickTransactionText } = require('../services/quickParser.service');
 const { convertToMyr } = require('../../fx/services/fx.service');
 const { cacheSet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
-const { enqueueJob } = require('../../services/queue.service');
+const { evaluateBudgetPaceAlerts } = require('../../budgets/db/budgets.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { sendSafeError } = require('../../middleware/security');
 
@@ -28,7 +28,7 @@ async function listExpenses(req, res) {
       search: String(req.query.search || '').trim(),
       category: String(req.query.category || '').trim(),
       paymentMethod: String(req.query.payment_method || req.query.paymentMethod || '').trim(),
-      source: String(req.query.source || '').trim(),
+      entrySource: String(req.query.entry_source || req.query.source || '').trim(),
       taxReliefCategory: String(req.query.tax_relief_category || '').trim(),
       month: String(req.query.month || '').trim(),
       startDate: String(req.query.startDate || req.query.start_date || '').trim(),
@@ -70,8 +70,8 @@ async function createExpense(req, res) {
       currency: req.body?.currency || req.user.currency || 'MYR',
     });
 
-    if (!data.items_name) {
-      return res.status(400).json({ error: 'Items Name Is Required.' });
+    if (!data.item_name) {
+      return res.status(400).json({ error: 'Item Name Is Required.' });
     }
     if (data.total_price <= 0 && data.items_line.length === 0) {
       return res.status(400).json({ error: 'Total Price Must Be Greater Than 0 Or Include At Least One Line Item.' });
@@ -83,10 +83,7 @@ async function createExpense(req, res) {
 
     const saved = await expensesDb.createExpenseWithItems(req.user.id, data);
     await invalidateUserExpenseCaches(req.user.id);
-    await enqueueJob('check_budget_pace_alerts', {
-      userId: req.user.id,
-      month: String(data.date || '').slice(0, 7),
-    });
+    await evaluateBudgetPaceAlerts(req.user.id, String(data.date || '').slice(0, 10)).catch(() => {});
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -94,7 +91,7 @@ async function createExpense(req, res) {
       role: req.user.role,
       module: 'Expenses',
       action: 'Created',
-      target: `Expense ${saved.items_name}`,
+      target: `Expense ${saved.item_name}`,
       details: `Created expense (${saved.category}, ${saved.currency} ${Number(saved.total_price).toFixed(2)} = MYR ${Number(saved.base_amount_myr).toFixed(2)}, taxTag=${saved.tax_relief_category}).`,
     });
 
@@ -115,8 +112,8 @@ async function updateExpense(req, res) {
       currency: req.body?.currency || req.user.currency || 'MYR',
     });
 
-    if (!data.items_name) {
-      return res.status(400).json({ error: 'Items Name Is Required.' });
+    if (!data.item_name) {
+      return res.status(400).json({ error: 'Item Name Is Required.' });
     }
 
     const fx = await convertToMyr(data.total_price, data.currency);
@@ -129,10 +126,7 @@ async function updateExpense(req, res) {
     }
 
     await invalidateUserExpenseCaches(req.user.id);
-    await enqueueJob('check_budget_pace_alerts', {
-      userId: req.user.id,
-      month: String(data.date || '').slice(0, 7),
-    });
+    await evaluateBudgetPaceAlerts(req.user.id, String(data.date || '').slice(0, 10)).catch(() => {});
 
     await insertAuditLog({
       actorUserId: req.user.id,
@@ -140,7 +134,7 @@ async function updateExpense(req, res) {
       role: req.user.role,
       module: 'Expenses',
       action: 'Updated',
-      target: `Expense ${updated.items_name}`,
+      target: `Expense ${updated.item_name}`,
       details: `Updated expense ${updated.id} (${updated.currency} ${Number(updated.total_price).toFixed(2)}, taxTag=${updated.tax_relief_category}).`,
     });
 
@@ -169,7 +163,7 @@ async function removeExpense(req, res) {
       role: req.user.role,
       module: 'Expenses',
       action: 'Deleted',
-      target: `Expense ${existing.items_name}`,
+      target: `Expense ${existing.item_name}`,
       details: `Deleted expense record ${existing.id}.`,
     });
 
@@ -191,7 +185,7 @@ async function aiScanExpense(req, res) {
 
     const normalized = normalizeExpensePayload({
       ...extracted,
-      source: 'ai_scan',
+      entry_source: 'ai_scan',
       currency: extracted.currency || req.user.currency || 'MYR',
     });
     const fx = await convertToMyr(normalized.total_price, normalized.currency);
@@ -204,10 +198,7 @@ async function aiScanExpense(req, res) {
       const saved = await expensesDb.createExpenseWithItems(req.user.id, normalized);
       savedExpense = toExpenseDto(saved);
       await invalidateUserExpenseCaches(req.user.id);
-      await enqueueJob('check_budget_pace_alerts', {
-        userId: req.user.id,
-        month: String(normalized.date || '').slice(0, 7),
-      });
+      await evaluateBudgetPaceAlerts(req.user.id, String(normalized.date || '').slice(0, 10)).catch(() => {});
     }
 
     await insertAuditLog({
@@ -216,7 +207,7 @@ async function aiScanExpense(req, res) {
       role: req.user.role,
       module: 'Expenses',
       action: 'AI Scan',
-      target: `Receipt ${normalized.items_name}`,
+      target: `Receipt ${normalized.item_name}`,
       details: `AI receipt scan extracted ${normalized.items_line.length} line items (total ${normalized.currency} ${normalized.total_price.toFixed(2)}).`,
     });
 
@@ -253,17 +244,14 @@ async function quickParseExpense(req, res) {
       const saved = await expensesDb.createExpenseWithItems(req.user.id, parsed);
       savedExpense = toExpenseDto(saved);
       await invalidateUserExpenseCaches(req.user.id);
-      await enqueueJob('check_budget_pace_alerts', {
-        userId: req.user.id,
-        month: String(parsed.date || '').slice(0, 7),
-      });
+      await evaluateBudgetPaceAlerts(req.user.id, String(parsed.date || '').slice(0, 10)).catch(() => {});
       await insertAuditLog({
         actorUserId: req.user.id,
         actor: `${req.user.fullName} (${req.user.email})`,
         role: req.user.role,
         module: 'Expenses',
         action: 'Voice/WhatsApp Quick Log',
-        target: `Expense ${parsed.items_name}`,
+        target: `Expense ${parsed.item_name}`,
         details: `Quick logged ${parsed.currency} ${parsed.total_price.toFixed(2)} from voice/WhatsApp note.`,
       });
     }

@@ -3,6 +3,7 @@
  */
 
 const pool = require('../../config/db');
+const { seedDefaultMasterDataForUser } = require('../../master/db/migration');
 
 // 1. 按邮箱查找用户（忽略大小写）
 async function findUserByEmail(email) {
@@ -40,6 +41,9 @@ async function createUser({ fullName, username, email, passwordHash, role = 'nor
      RETURNING *`,
     [fullName, username.toLowerCase(), email.toLowerCase(), passwordHash, role, phone, currency]
   );
+  if (rows[0]) {
+    await seedDefaultMasterDataForUser(rows[0].id);
+  }
   return rows[0];
 }
 

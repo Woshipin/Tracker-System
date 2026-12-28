@@ -248,13 +248,13 @@ async function getOrComputeUserMemory(userId, latestMessage = '') {
   const [payRes, catRes, friendRes] = await Promise.all([
     pool.query(
       `SELECT LOWER(payment_method) AS pm, COUNT(*)::int AS cnt
-       FROM expenses WHERE user_id = $1 AND payment_method IS NOT NULL AND payment_method <> ''
+       FROM expense_record WHERE user_id = $1 AND payment_method IS NOT NULL AND payment_method <> ''
        GROUP BY LOWER(payment_method) ORDER BY cnt DESC LIMIT 1`,
       [userId]
     ),
     pool.query(
       `SELECT LOWER(category) AS cat, COUNT(*)::int AS cnt
-       FROM expenses WHERE user_id = $1 AND category IS NOT NULL AND category <> ''
+       FROM expense_record WHERE user_id = $1 AND category IS NOT NULL AND category <> ''
        GROUP BY LOWER(category) ORDER BY cnt DESC LIMIT 5`,
       [userId]
     ),

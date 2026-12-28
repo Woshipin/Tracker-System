@@ -123,6 +123,7 @@ async function parseQuickTransactionText(rawText, entryType = 'expense') {
 
   return {
     entry_type: entryType,
+    item_name: cleanName.slice(0, 140),
     items_name: cleanName.slice(0, 140),
     income_name: cleanName.slice(0, 140),
     category,
@@ -137,10 +138,11 @@ async function parseQuickTransactionText(rawText, entryType = 'expense') {
     total_tax: 0,
     total_price: Number(amount.toFixed(2)),
     total_amount: Number(amount.toFixed(2)),
-    source: 'voice_whatsapp',
+    entry_source: 'voice_whatsapp',
     notes: `quick parsed from: ${text.slice(0, 180)}`,
     items_line: [
       {
+        item_name: cleanName.slice(0, 140),
         items_name: cleanName.slice(0, 140),
         quantity: 1,
         original_price: Number(amount.toFixed(2)),

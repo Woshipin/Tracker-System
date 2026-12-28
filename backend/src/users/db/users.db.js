@@ -3,6 +3,7 @@
  */
 
 const pool = require('../../config/db');
+const { seedDefaultMasterDataForUser } = require('../../master/db/migration');
 const { getCurrentBillingMonth } = require('../../services/gemini.service');
 
 // 1. 搜索可标记分账的好友账号
@@ -104,6 +105,9 @@ async function createUserAdmin({ fullName, username, email, passwordHash, role =
      RETURNING *`,
     [fullName, username.toLowerCase(), email.toLowerCase(), passwordHash, role, phone, currency, status]
   );
+  if (rows[0]) {
+    await seedDefaultMasterDataForUser(rows[0].id);
+  }
   return rows[0];
 }
 

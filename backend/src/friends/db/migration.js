@@ -17,7 +17,7 @@ async function runFriendsMigration() {
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         linked_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-        friend_name VARCHAR(150) NOT NULL,
+        friend_name VARCHAR(150) NOT NULL DEFAULT '',
         category VARCHAR(60) NOT NULL DEFAULT 'friend',
         status VARCHAR(30) NOT NULL DEFAULT 'active',
         email VARCHAR(180) NOT NULL DEFAULT '',

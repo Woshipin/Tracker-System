@@ -7,7 +7,7 @@ const pool = require('./db');
 
 // 1. 需要开启 RLS 行级隔离的用户归属表定义
 const RLS_TABLES = [
-  { table: 'expenses', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
+  { table: 'expense_record', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
   { table: 'income_records', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
   { table: 'friend_records', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
   {
@@ -24,6 +24,10 @@ const RLS_TABLES = [
   { table: 'budgets', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
   { table: 'recurring_rules', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
   { table: 'trip_groups', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
+  { table: 'categories', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
+  { table: 'payment_methods', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
+  { table: 'currencies', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
+  { table: 'lhdn_tax_tags', condition: "user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid" },
 ];
 
 // 2. 开启 RLS 并创建幂等隔离策略 + 创建最小权限校验角色 tracker_rls_app

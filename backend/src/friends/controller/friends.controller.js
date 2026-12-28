@@ -43,9 +43,6 @@ async function createFriend(req, res) {
     const notes = String(body.notes || '').trim();
     let linkedUserId = body.linked_user_id && isValidUuid(body.linked_user_id) ? body.linked_user_id : null;
 
-    if (!friendName) {
-      return res.status(400).json({ error: 'Friend Name Is Required.' });
-    }
     if (!['active', 'inactive', 'pending'].includes(status)) {
       return res.status(400).json({ error: 'Invalid Status. Use active, inactive, Or pending.' });
     }
@@ -106,9 +103,6 @@ async function updateFriend(req, res) {
     const notes = String(body.notes ?? existing.notes).trim();
     let linkedUserId = body.linked_user_id && isValidUuid(body.linked_user_id) ? body.linked_user_id : existing.linked_user_id;
 
-    if (!friendName) {
-      return res.status(400).json({ error: 'Friend Name Is Required.' });
-    }
     if (!['active', 'inactive', 'pending'].includes(status)) {
       return res.status(400).json({ error: 'Invalid Status. Use active, inactive, Or pending.' });
     }

@@ -16,6 +16,7 @@ const { runNotificationsMigration } = require('../notifications/db/migration');
 const { runChatMigration } = require('../chat/db/migration');
 const { runAuditMigration } = require('../audit/db/migration');
 const { runFxMigration } = require('../fx/db/migration');
+const { runMasterDataMigration } = require('../master/db/migration');
 const { runBudgetsMigration } = require('../budgets/db/migration');
 const { runRecurringMigration } = require('../recurring/db/migration');
 const { runGroupsMigration } = require('../groups/db/migration');
@@ -42,6 +43,7 @@ async function migrateAll() {
   await runChatMigration();
   await runAuditMigration();
   await runFxMigration();
+  await runMasterDataMigration();
   await runBudgetsMigration();
   await runRecurringMigration();
   await runGroupsMigration();

@@ -22,15 +22,20 @@ const DEFAULT_PAGES = [
   { key: 'billing', label: 'Subscription Plans', isAdmin: false, sort: 12, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
   { key: 'payment_cards', label: 'My Payment Cards', isAdmin: false, sort: 13, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
   { key: 'transactions', label: 'Transactions', isAdmin: false, sort: 14, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
-  { key: 'profile', label: 'Profile & Security', isAdmin: false, sort: 15, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'categories', label: 'Category', isAdmin: false, sort: 15, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'payment_methods', label: 'Payment Method', isAdmin: false, sort: 16, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'currencies', label: 'Currency (Live FX)', isAdmin: false, sort: 17, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'exchange_rates', label: 'Live Exchange Rates', isAdmin: false, sort: 18, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'lhdn_tags', label: 'Malaysia LHDN Tax Relief Tag', isAdmin: false, sort: 19, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
+  { key: 'profile', label: 'Profile & Security', isAdmin: false, sort: 20, access: { superadmin: true, admin: true, luxury_user: true, premium_user: true, normal_user: true } },
   // 管理员后台页面
-  { key: 'admin_overview', label: 'SaaS Overview', isAdmin: true, sort: 16, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_users', label: 'User Management', isAdmin: true, sort: 17, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_plans', label: 'Plan & AI Quotas', isAdmin: true, sort: 18, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_subscriptions', label: 'All Subscriptions', isAdmin: true, sort: 19, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_transactions', label: 'All Transactions', isAdmin: true, sort: 20, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_roles', label: 'Role & Access Settings', isAdmin: true, sort: 21, access: { superadmin: true, admin: false, luxury_user: false, premium_user: false, normal_user: false } },
-  { key: 'admin_audit', label: 'System Audit Logs', isAdmin: true, sort: 22, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_overview', label: 'SaaS Overview', isAdmin: true, sort: 21, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_users', label: 'User Management', isAdmin: true, sort: 22, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_plans', label: 'Plan & AI Quotas', isAdmin: true, sort: 23, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_subscriptions', label: 'All Subscriptions', isAdmin: true, sort: 24, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_transactions', label: 'All Transactions', isAdmin: true, sort: 25, access: { superadmin: true, admin: true, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_roles', label: 'Role & Access Settings', isAdmin: true, sort: 26, access: { superadmin: true, admin: false, luxury_user: false, premium_user: false, normal_user: false } },
+  { key: 'admin_audit', label: 'System Audit Logs', isAdmin: true, sort: 27, access: { superadmin: true, admin: false, luxury_user: false, premium_user: false, normal_user: false } },
 ];
 
 async function runRolesMigration() {
@@ -55,8 +60,8 @@ async function runRolesMigration() {
     `);
     await client.query('CREATE INDEX IF NOT EXISTS idx_role_page_role ON role_page_permissions(role_key, sort_order);');
 
-    // 3. 清理已移除的 Invoice Manager 与旧版冗余 admin_billing 权限项
-    await client.query("DELETE FROM role_page_permissions WHERE page_key IN ('invoices', 'admin_billing')");
+    // 3. 清理已移除的 Invoice Manager、Total Tax 与旧版冗余 admin_billing 权限项
+    await client.query("DELETE FROM role_page_permissions WHERE page_key IN ('invoices', 'admin_billing', 'total_taxes')");
 
     // 4. 写入或同步最新页面名称与顺序
     for (const p of DEFAULT_PAGES) {
@@ -72,6 +77,9 @@ async function runRolesMigration() {
         );
       }
     }
+
+    // 5. 强制 System Audit Logs 仅限 SuperAdmin 访问
+    await client.query("UPDATE role_page_permissions SET can_access = FALSE WHERE page_key = 'admin_audit' AND role_key <> 'superadmin'");
 
     await client.query('COMMIT');
     console.log('Roles module migration succeeded (role_page_permissions).');

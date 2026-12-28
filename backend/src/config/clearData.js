@@ -29,7 +29,7 @@ async function clearAllDatabaseData() {
         ai_chat_sessions,
         expense_splits,
         expense_items,
-        expenses,
+        expense_record,
         income_items,
         income_records,
         friend_records,

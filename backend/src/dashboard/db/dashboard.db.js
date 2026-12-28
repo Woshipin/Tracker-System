@@ -52,9 +52,9 @@ async function getDashboardData(userId, filters = {}) {
   };
 
   const incParams = [userId];
-  const incFilter = buildDateWhere('income_date', incParams);
+  const incFilter = buildDateWhere('date', incParams);
   const expParams = [userId];
-  const expFilter = buildDateWhere('expense_date', expParams);
+  const expFilter = buildDateWhere('date', expParams);
 
   // 统一采用本位币 MYR 折算列（base_amount_myr）汇总，保证 SGD/USD 等多币种记录与预算、税务报表 100% 口径一致
   const expMyrExpr = 'CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_price END';
@@ -73,7 +73,7 @@ async function getDashboardData(userId, filters = {}) {
     recentActivityRes,
   ] = await Promise.all([
     pool.query(`SELECT COALESCE(SUM(${incMyrExpr}), 0)::numeric AS total FROM income_records WHERE user_id = $1${incFilter}`, incParams),
-    pool.query(`SELECT COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total FROM expenses WHERE user_id = $1${expFilter}`, expParams),
+    pool.query(`SELECT COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total FROM expense_record WHERE user_id = $1${expFilter}`, expParams),
     pool.query(
       "SELECT COUNT(*)::int AS count, COALESCE(SUM(total_price), 0)::numeric AS total FROM expense_splits WHERE owner_user_id = $1 AND LOWER(status) = 'unpaid'",
       [userId]
@@ -84,42 +84,42 @@ async function getDashboardData(userId, filters = {}) {
     ),
     pool.query(
       `SELECT category, COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total
-       FROM expenses WHERE user_id = $1${expFilter}
+       FROM expense_record WHERE user_id = $1${expFilter}
        GROUP BY category ORDER BY total DESC LIMIT 8`,
       expParams
     ),
     pool.query(
-      `SELECT TO_CHAR(DATE_TRUNC('month', expense_date), 'YYYY-MM') AS ym,
-              TO_CHAR(DATE_TRUNC('month', expense_date), 'Mon') AS label,
+      `SELECT TO_CHAR(DATE_TRUNC('month', date), 'YYYY-MM') AS ym,
+              TO_CHAR(DATE_TRUNC('month', date), 'Mon') AS label,
               COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total
-       FROM expenses
-       WHERE user_id = $1 AND expense_date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date
+       FROM expense_record
+       WHERE user_id = $1 AND date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date
        GROUP BY 1, 2 ORDER BY 1 ASC`,
       [userId]
     ),
     pool.query(
-      `SELECT TO_CHAR(DATE_TRUNC('month', income_date), 'YYYY-MM') AS ym,
-              TO_CHAR(DATE_TRUNC('month', income_date), 'Mon') AS label,
+      `SELECT TO_CHAR(DATE_TRUNC('month', date), 'YYYY-MM') AS ym,
+              TO_CHAR(DATE_TRUNC('month', date), 'Mon') AS label,
               COALESCE(SUM(${incMyrExpr}), 0)::numeric AS total
        FROM income_records
-       WHERE user_id = $1 AND income_date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date
+       WHERE user_id = $1 AND date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date
        GROUP BY 1, 2 ORDER BY 1 ASC`,
       [userId]
     ),
     pool.query(
       `SELECT (
-         (SELECT COUNT(*)::bigint FROM expenses WHERE user_id = $1) +
+         (SELECT COUNT(*)::bigint FROM expense_record WHERE user_id = $1) +
          (SELECT COUNT(*)::bigint FROM income_records WHERE user_id = $1)
        ) AS total`,
       [userId]
     ),
     pool.query(
-      `SELECT id, 'Expense' AS record_type, items_name AS title, category, (${expMyrExpr}) AS amount,
-              expense_date AS record_date, source AS entry_source, created_at
-       FROM expenses WHERE user_id = $1
+      `SELECT id, 'Expense' AS record_type, item_name AS title, category, (${expMyrExpr}) AS amount,
+              date AS record_date, entry_source, created_at
+       FROM expense_record WHERE user_id = $1
        UNION ALL
        SELECT id, 'Income' AS record_type, income_name AS title, category, (${incMyrExpr}) AS amount,
-              income_date AS record_date, source AS entry_source, created_at
+              date AS record_date, entry_source, created_at
        FROM income_records WHERE user_id = $1
        ORDER BY record_date DESC, created_at DESC
        LIMIT $2 OFFSET $3`,

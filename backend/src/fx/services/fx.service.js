@@ -23,22 +23,42 @@ const FALLBACK_RATES_FROM_MYR = {
   KRW: 318.0,
 };
 
-// 1. 拉取免费公开汇率接口（完全免费、无需付费 Key）
-async function fetchExternalFreeRates(base = 'MYR') {
+// 1. 从数据库 currencies 表加载全部已启用币种代码（与默认列表合并）
+async function getConfiguredCurrencyCodes() {
+  try {
+    const { rows } = await pool.query('SELECT DISTINCT UPPER(code) AS code FROM currencies');
+    const codes = new Set(SUPPORTED_CURRENCIES);
+    for (const r of rows) {
+      if (r.code) codes.add(String(r.code).toUpperCase());
+    }
+    return Array.from(codes);
+  } catch {
+    return SUPPORTED_CURRENCIES;
+  }
+}
+
+// 2. 拉取免费公开实时汇率接口（完全免费、无需付费 Key）
+async function fetchExternalFreeRates(base = 'MYR', targetCodes = SUPPORTED_CURRENCIES) {
   if (process.env.NODE_ENV === 'test' || process.env.DISABLE_EXTERNAL_FX === 'true') {
     return null;
   }
 
   const endpoints = [
     {
-      source: 'frankfurter_ecb_free',
-      url: `https://api.frankfurter.dev/v1/latest?base=${encodeURIComponent(base)}`,
-      extract: (json) => (json && json.rates ? { [base]: 1, ...json.rates } : null),
-    },
-    {
       source: 'open_er_api_free',
       url: `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`,
-      extract: (json) => (json && json.rates ? json.rates : null),
+      extract: (json) => ({
+        rates: json && json.rates ? json.rates : null,
+        onlineUpdatedAt: json?.time_last_update_utc || null,
+      }),
+    },
+    {
+      source: 'frankfurter_ecb_free',
+      url: `https://api.frankfurter.dev/v1/latest?base=${encodeURIComponent(base)}`,
+      extract: (json) => ({
+        rates: json && json.rates ? { [base]: 1, ...json.rates } : null,
+        onlineUpdatedAt: json?.date || null,
+      }),
     },
   ];
 
@@ -49,10 +69,10 @@ async function fetchExternalFreeRates(base = 'MYR') {
       const res = await fetch(ep.url, { signal: controller.signal });
       if (!res.ok) continue;
       const json = await res.json();
-      const rawRates = ep.extract(json);
+      const { rates: rawRates, onlineUpdatedAt } = ep.extract(json);
       if (rawRates && typeof rawRates === 'object') {
         const filtered = {};
-        for (const code of SUPPORTED_CURRENCIES) {
+        for (const code of targetCodes) {
           if (code === base) {
             filtered[code] = 1;
           } else if (Number.isFinite(Number(rawRates[code])) && Number(rawRates[code]) > 0) {
@@ -60,7 +80,7 @@ async function fetchExternalFreeRates(base = 'MYR') {
           }
         }
         if (Object.keys(filtered).length >= 5) {
-          return { rates: filtered, source: ep.source };
+          return { rates: filtered, source: ep.source, onlineUpdatedAt };
         }
       }
     } catch {
@@ -101,9 +121,10 @@ function buildFallbackRates(base = 'MYR') {
   return result;
 }
 
-// 4. 获取最新汇率（缓存优先级：Redis/内存 6小时 -> 免费外网 API -> PostgreSQL 缓存 -> 本地兜底）
+// 4. 获取最新汇率（缓存优先级：Redis/内存 6小时 -> 免费外网 API -> PostgreSQL 缓存 -> 本地兜底；forceRefresh 时强制实时拉取线上数据）
 async function getLiveRates(base = 'MYR', forceRefresh = false) {
-  const cleanBase = SUPPORTED_CURRENCIES.includes(String(base || '').toUpperCase())
+  const configuredCodes = await getConfiguredCurrencyCodes();
+  const cleanBase = configuredCodes.includes(String(base || '').toUpperCase())
     ? String(base).toUpperCase()
     : 'MYR';
   const cacheKey = `fx:rates:${cleanBase}`;
@@ -114,15 +135,16 @@ async function getLiveRates(base = 'MYR', forceRefresh = false) {
   }
 
   // 尝试免费实时 API
-  const live = await fetchExternalFreeRates(cleanBase);
+  const live = await fetchExternalFreeRates(cleanBase, configuredCodes);
   if (live) {
     const merged = { ...buildFallbackRates(cleanBase), ...live.rates, [cleanBase]: 1 };
     const payload = {
       base: cleanBase,
       rates: merged,
       source: live.source,
+      online_updated_at: live.onlineUpdatedAt || new Date().toISOString(),
       fetched_at: new Date().toISOString(),
-      supported_currencies: SUPPORTED_CURRENCIES,
+      supported_currencies: configuredCodes,
     };
     await cacheSet(cacheKey, payload, 6 * 3600);
     await saveRatesToDb(cleanBase, merged, live.source);

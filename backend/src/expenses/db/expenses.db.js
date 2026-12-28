@@ -28,7 +28,7 @@ async function listUserExpenses(
     search = '',
     category = '',
     paymentMethod = '',
-    source = '',
+    entrySource = '',
     taxReliefCategory = '',
     month = '',
     startDate = '',
@@ -51,7 +51,7 @@ async function listUserExpenses(
   if (search && search.trim()) {
     params.push(`%${search.trim()}%`);
     const idx = params.length;
-    conditions.push(`(e.items_name ILIKE $${idx} OR e.notes ILIKE $${idx} OR e.payment_method ILIKE $${idx})`);
+    conditions.push(`(e.item_name ILIKE $${idx} OR e.notes ILIKE $${idx} OR e.payment_method ILIKE $${idx})`);
   }
   if (category && category !== 'all' && category !== 'All') {
     params.push(category.toLowerCase());
@@ -61,29 +61,29 @@ async function listUserExpenses(
     params.push(paymentMethod.toLowerCase());
     conditions.push(`e.payment_method = $${params.length}`);
   }
-  if (source && source !== 'all' && source !== 'All') {
-    params.push(source.toLowerCase());
-    conditions.push(`e.source = $${params.length}`);
+  if (entrySource && entrySource !== 'all' && entrySource !== 'All') {
+    params.push(entrySource.toLowerCase());
+    conditions.push(`e.entry_source = $${params.length}`);
   }
   if (taxReliefCategory && taxReliefCategory !== 'all' && taxReliefCategory !== 'All') {
     params.push(taxReliefCategory.toLowerCase());
     conditions.push(`e.tax_relief_category = $${params.length}`);
   }
-  // 使用左闭右开日期区间替代 TO_CHAR(e.expense_date, 'YYYY-MM')，直接命中 idx_expenses_user_date 复合 B-tree 索引
+  // 使用左闭右开日期区间替代 TO_CHAR(e.date, 'YYYY-MM')，直接命中 idx_expenses_user_date 复合 B-tree 索引
   if (month) {
     const range = monthToDateRange(month);
     if (range) {
       params.push(range.start, range.endExclusive);
-      conditions.push(`e.expense_date >= $${params.length - 1}::date AND e.expense_date < $${params.length}::date`);
+      conditions.push(`e.date >= $${params.length - 1}::date AND e.date < $${params.length}::date`);
     }
   }
   if (startDate) {
     params.push(startDate.trim());
-    conditions.push(`e.expense_date >= $${params.length}::date`);
+    conditions.push(`e.date >= $${params.length}::date`);
   }
   if (endDate) {
     params.push(endDate.trim());
-    conditions.push(`e.expense_date <= $${params.length}::date`);
+    conditions.push(`e.date <= $${params.length}::date`);
   }
 
   const baseWhere = `WHERE ${conditions.join(' AND ')}`;
@@ -98,18 +98,18 @@ async function listUserExpenses(
     const p3 = params.length + 3;
     const p4 = params.length + 4;
     dataQuery = `
-      SELECT * FROM expenses e
+      SELECT * FROM expense_record e
       ${baseWhere}
-        AND (e.expense_date, e.created_at, e.id) < ($${p1}::date, $${p2}::timestamptz, $${p3}::uuid)
-      ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC
+        AND (e.date, e.created_at, e.id) < ($${p1}::date, $${p2}::timestamptz, $${p3}::uuid)
+      ORDER BY e.date DESC, e.created_at DESC, e.id DESC
       LIMIT $${p4}
     `;
     dataParams = cursorParams;
   } else {
     dataQuery = `
-      SELECT * FROM expenses e
+      SELECT * FROM expense_record e
       ${baseWhere}
-      ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC
+      ORDER BY e.date DESC, e.created_at DESC, e.id DESC
       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
     dataParams = [...params, safeLimit + 1, offset];
@@ -122,7 +122,7 @@ async function listUserExpenses(
     isCursorTurn || skipCount
       ? cacheGet(countCacheKey)
       : cacheGetOrLoad(countCacheKey, 15, async () => {
-          const r = await pool.query(`SELECT COUNT(*)::bigint AS total FROM expenses e ${baseWhere}`, params);
+          const r = await pool.query(`SELECT COUNT(*)::bigint AS total FROM expense_record e ${baseWhere}`, params);
           return Number(r.rows[0]?.total || 0);
         }),
     pool.query(dataQuery, dataParams),
@@ -133,7 +133,7 @@ async function listUserExpenses(
   const lastRow = expenses[expenses.length - 1];
   const nextCursor =
     hasMore && lastRow
-      ? encodeCursor({ d: formatPgDate(lastRow.expense_date), c: lastRow.created_at, id: lastRow.id })
+      ? encodeCursor({ d: formatPgDate(lastRow.date), c: lastRow.created_at, id: lastRow.id })
       : null;
 
   const total = typeof totalVal === 'number' ? totalVal : expenses.length;
@@ -172,7 +172,7 @@ async function listUserExpenses(
 // 2. 按 UUID 查询单条支出（带归属权保护）
 async function getExpenseById(expenseId, userId) {
   const { rows } = await pool.query(
-    'SELECT * FROM expenses WHERE id = $1 AND user_id = $2 LIMIT 1',
+    'SELECT * FROM expense_record WHERE id = $1 AND user_id = $2 LIMIT 1',
     [expenseId, userId]
   );
   if (!rows[0]) return null;
@@ -190,29 +190,29 @@ async function createExpenseWithItems(userId, data) {
     await client.query('BEGIN');
 
     const { rows } = await client.query(
-      `INSERT INTO expenses (
-         user_id, items_name, category, expense_date, expense_time,
-         original_total_price, total_tax, total_price, payment_method, source,
-         currency, exchange_rate, base_amount_myr, tax_relief_category, notes
+      `INSERT INTO expense_record (
+         user_id, item_name, category, payment_method, date, time,
+         currency, tax_relief_category, original_total_price, total_tax, total_price,
+         notes, entry_source, exchange_rate, base_amount_myr
        )
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        RETURNING *`,
       [
         userId,
-        data.items_name,
+        data.item_name ?? data.items_name ?? '',
         data.category,
+        data.payment_method,
         data.date,
         data.time,
+        data.currency || 'MYR',
+        data.tax_relief_category || 'none',
         data.original_total_price,
         data.total_tax,
         data.total_price,
-        data.payment_method,
-        data.source,
-        data.currency || 'MYR',
+        data.notes || '',
+        data.entry_source || data.source || 'manual',
         Number(data.exchange_rate || 1),
         Number(data.base_amount_myr || data.total_price || 0),
-        data.tax_relief_category || 'none',
-        data.notes || '',
       ]
     );
     const expense = rows[0];
@@ -220,10 +220,10 @@ async function createExpenseWithItems(userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, items_name, quantity, original_price, tax, total_price)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, original_price, tax, total_price)
          VALUES ($1,$2,$3,$4,$5,$6)
          RETURNING *`,
-        [expense.id, it.items_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [expense.id, it.item_name ?? it.items_name ?? '', Math.max(1, Math.round(Number(it.quantity) || 1)), it.original_price, it.tax, it.total_price]
       );
       savedItems.push(itRes.rows[0]);
     }
@@ -245,7 +245,7 @@ async function updateExpenseWithItems(expenseId, userId, data) {
   try {
     await client.query('BEGIN');
     const existing = await client.query(
-      'SELECT * FROM expenses WHERE id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT * FROM expense_record WHERE id = $1 AND user_id = $2 LIMIT 1',
       [expenseId, userId]
     );
     if (!existing.rows[0]) {
@@ -254,39 +254,39 @@ async function updateExpenseWithItems(expenseId, userId, data) {
     }
 
     const { rows } = await client.query(
-      `UPDATE expenses
-       SET items_name = $1,
+      `UPDATE expense_record
+       SET item_name = $1,
            category = $2,
-           expense_date = $3,
-           expense_time = $4,
-           original_total_price = $5,
-           total_tax = $6,
-           total_price = $7,
-           payment_method = $8,
-           source = $9,
-           currency = $10,
-           exchange_rate = $11,
-           base_amount_myr = $12,
-           tax_relief_category = $13,
-           notes = $14,
+           payment_method = $3,
+           date = $4,
+           time = $5,
+           currency = $6,
+           tax_relief_category = $7,
+           original_total_price = $8,
+           total_tax = $9,
+           total_price = $10,
+           notes = $11,
+           entry_source = $12,
+           exchange_rate = $13,
+           base_amount_myr = $14,
            updated_at = NOW()
        WHERE id = $15 AND user_id = $16
        RETURNING *`,
       [
-        data.items_name || existing.rows[0].items_name,
+        data.item_name || existing.rows[0].item_name,
         data.category || existing.rows[0].category,
-        data.date || existing.rows[0].expense_date,
-        data.time || existing.rows[0].expense_time,
+        data.payment_method || existing.rows[0].payment_method,
+        data.date || existing.rows[0].date,
+        data.time || existing.rows[0].time,
+        data.currency || existing.rows[0].currency,
+        data.tax_relief_category || existing.rows[0].tax_relief_category || 'none',
         data.original_total_price,
         data.total_tax,
         data.total_price,
-        data.payment_method || existing.rows[0].payment_method,
-        data.source || existing.rows[0].source,
-        data.currency || existing.rows[0].currency,
+        data.notes ?? existing.rows[0].notes,
+        data.entry_source || existing.rows[0].entry_source || 'manual',
         Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
         Number(data.base_amount_myr || data.total_price || existing.rows[0].base_amount_myr || 0),
-        data.tax_relief_category || existing.rows[0].tax_relief_category || 'none',
-        data.notes ?? existing.rows[0].notes,
         expenseId,
         userId,
       ]
@@ -296,10 +296,10 @@ async function updateExpenseWithItems(expenseId, userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, items_name, quantity, original_price, tax, total_price)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, original_price, tax, total_price)
          VALUES ($1,$2,$3,$4,$5,$6)
          RETURNING *`,
-        [expenseId, it.items_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [expenseId, it.item_name, it.quantity, it.original_price, it.tax, it.total_price]
       );
       savedItems.push(itRes.rows[0]);
     }
@@ -318,7 +318,7 @@ async function updateExpenseWithItems(expenseId, userId, data) {
 // 5. 按 UUID 删除支出记录
 async function deleteExpense(expenseId, userId) {
   const { rowCount } = await pool.query(
-    'DELETE FROM expenses WHERE id = $1 AND user_id = $2',
+    'DELETE FROM expense_record WHERE id = $1 AND user_id = $2',
     [expenseId, userId]
   );
   if (rowCount > 0) await invalidateExpenseLayerCaches(userId);
