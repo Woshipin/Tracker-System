@@ -14,5 +14,7 @@ router.use(verifyAccessToken, requirePageAccess('notifications'));
 router.get('/', ctrl.getMyNotifications);
 router.patch('/read-all', ctrl.markAllRead);
 router.patch('/:id/read', validateUuidParam('id'), ctrl.markRead);
+router.post('/bulk-delete', ctrl.bulkRemove);
+router.delete('/:id', validateUuidParam('id'), ctrl.remove);
 
 module.exports = router;

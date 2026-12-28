@@ -8,7 +8,7 @@ const { listOverdueSplitsForUser } = require('../../splits/db/splits.db');
 const { toSplitDto } = require('../../splits/model/splits.model');
 const { insertAuditLog } = require('../../audit/db/audit.db');
 const { cacheSet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
-const { sendSafeError } = require('../../middleware/security');
+const { isValidUuid, sendSafeError } = require('../../middleware/security');
 
 // 1. 获取通知列表及超过 7 天未付款的好友分账警示（支持 10s 单飞合并缓存 + 写入即时失效）
 async function getMyNotifications(req, res) {
@@ -101,4 +101,69 @@ async function markAllRead(req, res) {
   }
 }
 
-module.exports = { getMyNotifications, markRead, markAllRead };
+// 4. 删除单条已读通知
+async function remove(req, res) {
+  try {
+    const result = await notifDb.deleteReadNotification(req.params.id, req.user.id);
+    if (result.status === 'not_found') {
+      return res.status(404).json({ error: 'Notification Not Found.' });
+    }
+    if (result.status === 'unread') {
+      return res.status(400).json({ error: 'Unread notifications cannot be deleted. Please read it first.' });
+    }
+    await cacheDelPrefix(`counts:${req.user.id}`);
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Notifications',
+      action: 'Deleted',
+      target: `Notification ${result.title}`,
+      details: 'Deleted read notification.',
+    });
+    return res.json({ message: 'Notification Deleted Successfully.' });
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
+// 5. 批量删除多条已读通知
+async function bulkRemove(req, res) {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const validIds = [...new Set(rawIds.filter((id) => isValidUuid(id)))];
+    if (validIds.length === 0) {
+      return res.status(400).json({ error: 'Please select at least one read notification to delete.' });
+    }
+
+    const result = await notifDb.bulkDeleteReadNotifications(validIds, req.user.id);
+    if (result.deletedCount === 0) {
+      return res.status(400).json({
+        error:
+          result.skippedUnreadCount > 0
+            ? 'Unread notifications cannot be deleted. Please read them first.'
+            : 'No matching read notifications found to delete.',
+      });
+    }
+
+    await cacheDelPrefix(`counts:${req.user.id}`);
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Notifications',
+      action: 'Deleted',
+      target: `${result.deletedCount} Notifications`,
+      details: `Bulk deleted ${result.deletedCount} read notification(s).`,
+    });
+    return res.json({
+      message: `Deleted ${result.deletedCount} Read Notification(s) Successfully.`,
+      deletedCount: result.deletedCount,
+      skippedUnreadCount: result.skippedUnreadCount,
+    });
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
+module.exports = { getMyNotifications, markRead, markAllRead, remove, bulkRemove };

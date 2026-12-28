@@ -9,8 +9,9 @@ const { sendSafeError } = require('../../middleware/security');
 
 async function list(req, res) {
   try {
+    const periodType = String(req.query.period_type || 'all').trim();
     const month = String(req.query.month || '').trim();
-    const data = await budgetsDb.listBudgetsWithProgress(req.user.id, month);
+    const data = await budgetsDb.listBudgetsWithProgress(req.user.id, { periodType, month });
     return res.json(data);
   } catch (err) {
     return sendSafeError(res, err);

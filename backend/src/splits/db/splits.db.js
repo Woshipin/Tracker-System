@@ -6,17 +6,18 @@ const crypto = require('crypto');
 const pool = require('../../config/db');
 const { assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
-// 1. 新增好友分账记录（自动生成唯一 share_token 供 DuitNow QR 与一键分享链接使用）
+// 1. 新增好友分账记录（自动生成唯一 share_token 供 DuitNow QR 与一键分享链接使用，并保留未平分原价）
 async function createSplit(data) {
   const shareToken = data.share_token || crypto.randomBytes(16).toString('hex');
   const { rows } = await pool.query(
     `INSERT INTO expense_splits (
        expense_id, owner_user_id, friend_user_id, friend_record_id,
        friend_name, items_name, category, payment_date, payment_time,
-       original_total_price, total_tax, total_price, payment_method,
-       status, split_mode, items_line, currency, payment_note, paid_at, share_token
+       original_total_price, total_tax, total_price,
+       unsplit_original_total_price, unsplit_total_tax, unsplit_total_price, split_divisor,
+       payment_method, status, split_mode, items_line, currency, payment_note, paid_at, share_token
      )
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
      RETURNING *`,
     [
       data.expense_id,
@@ -31,6 +32,10 @@ async function createSplit(data) {
       data.original_total_price,
       data.total_tax,
       data.total_price,
+      data.unsplit_original_total_price ?? data.original_total_price,
+      data.unsplit_total_tax ?? data.total_tax,
+      data.unsplit_total_price ?? data.total_price,
+      Math.max(1, Number(data.split_divisor) || 1),
       data.payment_method,
       data.status,
       data.split_mode,
@@ -93,11 +98,11 @@ async function listSplitsForUser(
     pool.query(`SELECT COUNT(*)::bigint AS total FROM expense_splits sp ${where}`, params),
     pool.query(
       `SELECT sp.*,
-              e.items_name AS expense_items_name, e.category AS expense_category,
+              e.item_name AS expense_items_name, e.category AS expense_category,
               o.full_name AS owner_name,
               f.full_name AS joined_friend_name
        FROM expense_splits sp
-       LEFT JOIN expenses e ON e.id = sp.expense_id
+       LEFT JOIN expense_record e ON e.id = sp.expense_id
        LEFT JOIN users o ON o.id = sp.owner_user_id
        LEFT JOIN users f ON f.id = sp.friend_user_id
        ${where}
@@ -137,11 +142,11 @@ async function listSplitsForUser(
 async function listOverdueSplitsForUser(userId) {
   const { rows } = await pool.query(
     `SELECT sp.*,
-            e.items_name AS expense_items_name, e.category AS expense_category,
+            e.item_name AS expense_items_name, e.category AS expense_category,
             o.full_name AS owner_name,
             f.full_name AS joined_friend_name
      FROM expense_splits sp
-     LEFT JOIN expenses e ON e.id = sp.expense_id
+     LEFT JOIN expense_record e ON e.id = sp.expense_id
      LEFT JOIN users o ON o.id = sp.owner_user_id
      LEFT JOIN users f ON f.id = sp.friend_user_id
      WHERE (sp.owner_user_id = $1 OR sp.friend_user_id = $1)
@@ -158,12 +163,12 @@ async function listOverdueSplitsForUser(userId) {
 async function findSplitWithDetails(splitId) {
   const { rows } = await pool.query(
     `SELECT sp.*,
-            e.items_name AS expense_items_name, e.category AS expense_category,
+            e.item_name AS expense_items_name, e.category AS expense_category,
             o.full_name AS owner_name, o.username AS owner_username,
             o.duitnow_id AS owner_duitnow_id, o.phone AS owner_phone,
             f.full_name AS joined_friend_name, f.username AS friend_username
      FROM expense_splits sp
-     LEFT JOIN expenses e ON e.id = sp.expense_id
+     LEFT JOIN expense_record e ON e.id = sp.expense_id
      LEFT JOIN users o ON o.id = sp.owner_user_id
      LEFT JOIN users f ON f.id = sp.friend_user_id
      WHERE sp.id = $1
@@ -177,10 +182,10 @@ async function findSplitWithDetails(splitId) {
 async function findSplitByShareToken(shareToken) {
   const { rows } = await pool.query(
     `SELECT sp.*,
-            e.items_name AS expense_items_name, e.category AS expense_category,
+            e.item_name AS expense_items_name, e.category AS expense_category,
             o.full_name AS owner_name, o.duitnow_id AS owner_duitnow_id, o.phone AS owner_phone
      FROM expense_splits sp
-     LEFT JOIN expenses e ON e.id = sp.expense_id
+     LEFT JOIN expense_record e ON e.id = sp.expense_id
      LEFT JOIN users o ON o.id = sp.owner_user_id
      WHERE sp.share_token = $1
      LIMIT 1`,

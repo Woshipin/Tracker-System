@@ -22,15 +22,15 @@ async function buildAnnualReportData(userId, year, { expenseLimit = 0, incomeLim
     pool.query(
       `SELECT COUNT(*)::int AS cnt,
               COALESCE(SUM(${expMyrExpr}), 0)::numeric(14,2) AS total_myr
-       FROM expenses
-       WHERE user_id = $1 AND expense_date >= $2::date AND expense_date < $3::date`,
+       FROM expense_record
+       WHERE user_id = $1 AND date >= $2::date AND date < $3::date`,
       [userId, startDate, endExclusive]
     ),
     pool.query(
       `SELECT COUNT(*)::int AS cnt,
               COALESCE(SUM(${incMyrExpr}), 0)::numeric(14,2) AS total_myr
        FROM income_records
-       WHERE user_id = $1 AND income_date >= $2::date AND income_date < $3::date`,
+       WHERE user_id = $1 AND date >= $2::date AND date < $3::date`,
       [userId, startDate, endExclusive]
     ),
     pool.query(
@@ -44,20 +44,27 @@ async function buildAnnualReportData(userId, year, { expenseLimit = 0, incomeLim
       `SELECT LOWER(tax_relief_category) AS tax_key,
               COUNT(*)::int AS receipt_count,
               COALESCE(SUM(${expMyrExpr}), 0)::numeric(14,2) AS spent_myr
-       FROM expenses
+       FROM expense_record
        WHERE user_id = $1
-         AND expense_date >= $2::date AND expense_date < $3::date
+         AND date >= $2::date AND date < $3::date
          AND tax_relief_category IS NOT NULL
          AND LOWER(tax_relief_category) <> 'none'
          AND TRIM(tax_relief_category) <> ''
        GROUP BY LOWER(tax_relief_category)`,
       [userId, startDate, endExclusive]
     ),
+    pool.query(
+      `SELECT tag_key AS key, label, annual_cap_myr::numeric(12,2) AS annual_cap_myr
+       FROM lhdn_tax_tags
+       WHERE user_id = $1 AND LOWER(tag_key) <> 'none'
+       ORDER BY is_system_default DESC, tag_key ASC`,
+      [userId]
+    ),
     expenseLimit > 0
       ? pool.query(
-          `SELECT * FROM expenses
-           WHERE user_id = $1 AND expense_date >= $2::date AND expense_date < $3::date
-           ORDER BY expense_date DESC, created_at DESC
+          `SELECT * FROM expense_record
+           WHERE user_id = $1 AND date >= $2::date AND date < $3::date
+           ORDER BY date DESC, created_at DESC
            LIMIT $4`,
           [userId, startDate, endExclusive, expenseLimit]
         )
@@ -65,15 +72,24 @@ async function buildAnnualReportData(userId, year, { expenseLimit = 0, incomeLim
     incomeLimit > 0
       ? pool.query(
           `SELECT * FROM income_records
-           WHERE user_id = $1 AND income_date >= $2::date AND income_date < $3::date
-           ORDER BY income_date DESC, created_at DESC
+           WHERE user_id = $1 AND date >= $2::date AND date < $3::date
+           ORDER BY date DESC, created_at DESC
            LIMIT $4`,
           [userId, startDate, endExclusive, incomeLimit]
         )
       : Promise.resolve({ rows: [] }),
   ];
 
-  const [expAggRes, incAggRes, splitAggRes, taxRes, expRowsRes, incRowsRes] = await Promise.all(queries);
+  const [expAggRes, incAggRes, splitAggRes, taxRes, dbTagsRes, expRowsRes, incRowsRes] = await Promise.all(queries);
+
+  const activeCategories =
+    dbTagsRes.rows.length > 0
+      ? dbTagsRes.rows.map((r) => ({
+          key: String(r.key || '').toLowerCase(),
+          label: String(r.label || r.key || ''),
+          annual_cap_myr: Number(r.annual_cap_myr || 0),
+        }))
+      : LHDN_RELIEF_CATEGORIES;
 
   const taxSpentMap = new Map();
   for (const r of taxRes.rows) {
@@ -83,7 +99,7 @@ async function buildAnnualReportData(userId, year, { expenseLimit = 0, incomeLim
     });
   }
 
-  const lhdnBreakdown = LHDN_RELIEF_CATEGORIES.map((cat) => {
+  const lhdnBreakdown = activeCategories.map((cat) => {
     const stat = taxSpentMap.get(cat.key) || { spent_myr: 0, receipt_count: 0 };
     const claimable = Number(Math.min(stat.spent_myr, cat.annual_cap_myr).toFixed(2));
     const remaining = Number(Math.max(0, cat.annual_cap_myr - stat.spent_myr).toFixed(2));
@@ -142,7 +158,11 @@ async function getTaxSummary(req, res) {
       year: data.year,
       totals: data.totals,
       lhdn_breakdown: data.lhdn_breakdown,
-      categories: LHDN_RELIEF_CATEGORIES,
+      categories: data.lhdn_breakdown.map((c) => ({
+        key: c.key,
+        label: c.label,
+        annual_cap_myr: c.annual_cap_myr,
+      })),
     });
   } catch (err) {
     return sendSafeError(res, err, 'Failed To Load Tax Summary.');
@@ -197,7 +217,7 @@ async function exportExcel(req, res) {
     expSheet.columns = [
       { header: 'Date', key: 'date', width: 14 },
       { header: 'Time', key: 'time', width: 12 },
-      { header: 'Items Name', key: 'items_name', width: 30 },
+      { header: 'Item Name', key: 'item_name', width: 30 },
       { header: 'Category', key: 'category', width: 16 },
       { header: 'LHDN Tax Tag', key: 'tax_relief_category', width: 20 },
       { header: 'Currency', key: 'currency', width: 10 },
@@ -206,14 +226,15 @@ async function exportExcel(req, res) {
       { header: 'Total Price', key: 'total_price', width: 16 },
       { header: 'MYR Equivalent', key: 'base_amount_myr', width: 16 },
       { header: 'Payment Method', key: 'payment_method', width: 18 },
-      { header: 'Source', key: 'source', width: 14 },
+      { header: 'Entry Source', key: 'entry_source', width: 14 },
+      { header: 'Notes', key: 'notes', width: 28 },
     ];
     expSheet.getRow(1).font = { bold: true };
     for (const e of data.expenses) {
       expSheet.addRow({
-        date: formatPgDate(e.expense_date),
-        time: e.expense_time,
-        items_name: e.items_name,
+        date: formatPgDate(e.date),
+        time: e.time,
+        item_name: e.item_name,
         category: e.category,
         tax_relief_category: e.tax_relief_category || 'none',
         currency: e.currency || 'MYR',
@@ -222,30 +243,41 @@ async function exportExcel(req, res) {
         total_price: Number(e.total_price || 0),
         base_amount_myr: Number(e.base_amount_myr > 0 ? e.base_amount_myr : e.total_price || 0),
         payment_method: e.payment_method,
-        source: e.source,
+        entry_source: e.entry_source,
+        notes: e.notes || '',
       });
     }
 
     const incSheet = workbook.addWorksheet('Income Ledger');
     incSheet.columns = [
       { header: 'Date', key: 'date', width: 14 },
+      { header: 'Time', key: 'time', width: 12 },
       { header: 'Income Name', key: 'income_name', width: 30 },
       { header: 'Category', key: 'category', width: 16 },
       { header: 'Reference', key: 'reference', width: 20 },
       { header: 'Currency', key: 'currency', width: 10 },
+      { header: 'Original Total', key: 'original_total_price', width: 16 },
+      { header: 'Tax', key: 'total_tax', width: 12 },
       { header: 'Total Amount', key: 'total_amount', width: 16 },
       { header: 'MYR Equivalent', key: 'base_amount_myr', width: 16 },
+      { header: 'Entry Source', key: 'entry_source', width: 14 },
+      { header: 'Notes', key: 'notes', width: 28 },
     ];
     incSheet.getRow(1).font = { bold: true };
     for (const i of data.income) {
       incSheet.addRow({
-        date: formatPgDate(i.income_date),
+        date: formatPgDate(i.date),
+        time: i.time || '',
         income_name: i.income_name,
         category: i.category,
         reference: i.reference,
         currency: i.currency || 'MYR',
+        original_total_price: Number(i.original_total_price || 0),
+        total_tax: Number(i.total_tax || 0),
         total_amount: Number(i.total_amount || 0),
         base_amount_myr: Number(i.base_amount_myr > 0 ? i.base_amount_myr : i.total_amount || 0),
+        entry_source: i.entry_source || 'manual',
+        notes: i.notes || '',
       });
     }
 
@@ -348,7 +380,7 @@ async function exportPdf(req, res) {
       for (const e of topRows) {
         const myrVal = Number(e.base_amount_myr > 0 ? e.base_amount_myr : e.total_price || 0).toFixed(2);
         doc.text(
-          `${formatPgDate(e.expense_date)}  |  ${String(e.items_name).toUpperCase()}  |  ${e.category}  |  Tax: ${e.tax_relief_category || 'none'}  |  RM ${myrVal}`
+          `${formatPgDate(e.date)}  |  ${String(e.item_name).toUpperCase()}  |  ${e.category}  |  Tax: ${e.tax_relief_category || 'none'}  |  RM ${myrVal}`
         );
       }
     }

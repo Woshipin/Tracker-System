@@ -25,10 +25,16 @@ async function runRecurringMigration() {
         last_run_date DATE,
         auto_create BOOLEAN NOT NULL DEFAULT TRUE,
         status VARCHAR(20) NOT NULL DEFAULT 'active',
+        tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none',
         notes TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    await client.query(`
+      ALTER TABLE recurring_rules
+      ADD COLUMN IF NOT EXISTS tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none';
     `);
 
     await client.query('CREATE INDEX IF NOT EXISTS idx_recurring_user_status ON recurring_rules(user_id, status, next_run_date ASC);');

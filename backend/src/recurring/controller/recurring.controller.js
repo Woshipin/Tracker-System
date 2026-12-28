@@ -13,14 +13,17 @@ async function list(req, res) {
       recurringDb.listRules(req.user.id, {
         entryType: req.query.entry_type || 'all',
         status: req.query.status || 'all',
+        frequency: req.query.frequency || 'all',
         search: req.query.search || '',
       }),
       recurringDb.detectRecurringCandidates(req.user.id),
     ]);
 
+    const activeRules = rules.filter((r) => r.status === 'active');
+
     const monthlyCommitted = Number(
-      rules
-        .filter((r) => r.status === 'active' && r.entry_type === 'expense')
+      activeRules
+        .filter((r) => r.entry_type === 'expense')
         .reduce((sum, r) => {
           if (r.frequency === 'daily') return sum + r.amount * 30;
           if (r.frequency === 'weekly') return sum + r.amount * 4.33;
@@ -31,8 +34,8 @@ async function list(req, res) {
     );
 
     const monthlyIncome = Number(
-      rules
-        .filter((r) => r.status === 'active' && r.entry_type === 'income')
+      activeRules
+        .filter((r) => r.entry_type === 'income')
         .reduce((sum, r) => {
           if (r.frequency === 'daily') return sum + r.amount * 30;
           if (r.frequency === 'weekly') return sum + r.amount * 4.33;
@@ -42,14 +45,24 @@ async function list(req, res) {
         .toFixed(2)
     );
 
+    const dailyRules = activeRules.filter((r) => r.frequency === 'daily');
+    const monthlyRules = activeRules.filter((r) => r.frequency === 'monthly');
+    const yearlyRules = activeRules.filter((r) => r.frequency === 'yearly');
+
     return res.json({
       rules,
       detected_subscriptions: detected,
       summary: {
-        active_rules: rules.filter((r) => r.status === 'active').length,
+        active_rules: activeRules.length,
         monthly_committed_expense: monthlyCommitted,
         monthly_recurring_income: monthlyIncome,
         detected_count: detected.length,
+        daily_count: dailyRules.length,
+        monthly_count: monthlyRules.length,
+        yearly_count: yearlyRules.length,
+        daily_total: Number(dailyRules.reduce((s, r) => s + r.amount, 0).toFixed(2)),
+        monthly_total: Number(monthlyRules.reduce((s, r) => s + r.amount, 0).toFixed(2)),
+        yearly_total: Number(yearlyRules.reduce((s, r) => s + r.amount, 0).toFixed(2)),
       },
     });
   } catch (err) {
@@ -120,6 +133,20 @@ async function runNow(req, res) {
   try {
     const rule = await recurringDb.getRuleById(req.params.id, req.user.id);
     if (!rule) return res.status(404).json({ error: 'Recurring Rule Not Found.' });
+    if (rule.status === 'paused') {
+      return res.status(400).json({ error: 'Paused rule cannot be run. Please resume it first.' });
+    }
+    if (recurringDb.hasRunInCurrentPeriod(rule)) {
+      const waitMsg =
+        rule.frequency === 'daily'
+          ? 'tomorrow'
+          : rule.frequency === 'yearly'
+          ? 'next year'
+          : 'next month';
+      return res.status(400).json({
+        error: `This ${rule.frequency} rule has already run for the current period. Wait until ${waitMsg}.`,
+      });
+    }
     const result = await recurringDb.executeRuleNow(rule);
     await Promise.all([
       cacheDelPrefix(`dash:${req.user.id}`),

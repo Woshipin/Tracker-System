@@ -220,6 +220,25 @@ async function addMember(groupId, userId, { member_name, email = '', friend_id =
   return rows[0];
 }
 
+async function updateMember(groupId, userId, memberId, { member_name, email }) {
+  const owner = await pool.query('SELECT id FROM trip_groups WHERE id = $1 AND user_id = $2', [groupId, userId]);
+  if (owner.rowCount === 0) return null;
+  const { rows } = await pool.query(
+    `UPDATE trip_group_members
+     SET member_name = COALESCE($1, member_name),
+         email = COALESCE($2, email)
+     WHERE id = $3 AND group_id = $4
+     RETURNING *`,
+    [
+      member_name ? String(member_name).trim() : null,
+      email !== undefined ? String(email).trim() : null,
+      memberId,
+      groupId,
+    ]
+  );
+  return rows[0] || null;
+}
+
 // 4. 安全移除群组成员（若该成员已关联群组消费或结算记录则拒绝删除，避免 ON DELETE CASCADE 静默丢失账单）
 async function removeMember(groupId, userId, memberId) {
   const owner = await pool.query('SELECT id FROM trip_groups WHERE id = $1 AND user_id = $2', [groupId, userId]);
@@ -348,6 +367,7 @@ module.exports = {
   updateGroup,
   deleteGroup,
   addMember,
+  updateMember,
   removeMember,
   addGroupExpense,
   removeGroupExpense,

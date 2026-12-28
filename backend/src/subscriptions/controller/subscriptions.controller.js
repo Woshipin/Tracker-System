@@ -20,11 +20,28 @@ const { cacheDelPrefix } = require('../../config/cache');
 const { invalidateAuthCache } = require('../../middleware/protect');
 const { isValidUuid, sendSafeError } = require('../../middleware/security');
 
+function isValidCardFormat(digits) {
+  return /^\d{13,19}$/.test(digits);
+}
+
+function isExpiryNotExpired(expiry) {
+  const m = String(expiry || '').trim().match(/^(0[1-9]|1[0-2])\/(\d{2})$/);
+  if (!m) return false;
+  const expMonth = Number(m[1]);
+  const expYear = 2000 + Number(m[2]);
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const notExpired = expYear > curYear || (expYear === curYear && expMonth >= now.getMonth() + 1);
+  const withinMaxWindow = expYear <= curYear + 10;
+  return notExpired && withinMaxWindow;
+}
+
 // 1. 获取当前用户的订阅、支付卡及分页交易收据
 async function getMyBilling(req, res) {
   try {
-    const [subscription, cards, txResult] = await Promise.all([
+    const [subscription, subscriptions, cards, txResult] = await Promise.all([
       subDb.getUserActiveSubscription(req.user.id),
+      subDb.getUserSubscriptions(req.user.id),
       subDb.getUserCards(req.user.id, {
         search: String(req.query.cardSearch || req.query.search || '').trim(),
         brand: String(req.query.brand || '').trim(),
@@ -42,6 +59,7 @@ async function getMyBilling(req, res) {
 
     return res.json({
       subscription: toSubscriptionDto(subscription),
+      subscriptions: subscriptions.map(toSubscriptionDto),
       cards: cards.map(toCardDto),
       transactions: txResult.rows.map(toTransactionDto),
       pagination: txResult.pagination,
@@ -102,9 +120,14 @@ async function checkoutSubscription(req, res) {
         shouldAutoRenew = true;
       } else {
         const digits = String(cardNumber || '').replace(/\D/g, '');
-        if (!cardholderName.trim() || digits.length < 12 || !expiryDate.trim() || String(cvv || '').trim().length < 3) {
+        if (
+          !cardholderName.trim() ||
+          !isValidCardFormat(digits) ||
+          !isExpiryNotExpired(expiryDate) ||
+          !/^\d{3,4}$/.test(String(cvv || '').trim())
+        ) {
           return res.status(400).json({
-            error: 'Please Enter Valid Cardholder Name, Card Number (12-19 Digits), Expiry Date, And CVV.',
+            error: 'Please Enter Valid Cardholder Name, Card Number (13-19 Digits), Valid Expiry (MM/YY Within 10 Years), And 3-4 Digit CVV.',
           });
         }
         cardBrand = detectCardBrand(digits);
@@ -284,6 +307,10 @@ async function listMyCards(req, res) {
     const cards = await subDb.getUserCards(req.user.id, {
       search: String(req.query.search || req.query.cardSearch || '').trim(),
       brand: String(req.query.brand || '').trim(),
+      autoRenew: String(req.query.autoRenew || req.query.auto_renew || '').trim(),
+      month: String(req.query.month || '').trim(),
+      startDate: String(req.query.startDate || req.query.start_date || '').trim(),
+      endDate: String(req.query.endDate || req.query.end_date || '').trim(),
     });
     return res.json({ cards: cards.map(toCardDto) });
   } catch (err) {
@@ -324,11 +351,11 @@ async function addSavedCard(req, res) {
     if (!cleanName) {
       return res.status(400).json({ error: 'Cardholder Name Is Required.' });
     }
-    if (digits.length < 12 || digits.length > 19) {
-      return res.status(400).json({ error: 'Card Number Must Be 12 To 19 Digits.' });
+    if (!isValidCardFormat(digits)) {
+      return res.status(400).json({ error: 'Card Number Must Be 13 To 19 Digits.' });
     }
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(cleanExpiry)) {
-      return res.status(400).json({ error: 'Expiry Date Must Follow MM/YY Format.' });
+    if (!isExpiryNotExpired(cleanExpiry)) {
+      return res.status(400).json({ error: 'Expiry Date Must Follow MM/YY Format, Not Expired, And Within 10 Years.' });
     }
     if (cleanCvv.length < 3 || cleanCvv.length > 4) {
       return res.status(400).json({ error: 'CVV Must Be 3 Or 4 Digits.' });
@@ -389,8 +416,8 @@ async function editSavedCard(req, res) {
     }
 
     const cleanExpiry = expiryDate !== undefined ? String(expiryDate).trim() : existing.expiry_date;
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(cleanExpiry)) {
-      return res.status(400).json({ error: 'Expiry Date Must Follow MM/YY Format.' });
+    if (!isExpiryNotExpired(cleanExpiry)) {
+      return res.status(400).json({ error: 'Expiry Date Must Follow MM/YY Format, Not Expired, And Within 10 Years.' });
     }
 
     let brand = existing.brand;
@@ -399,8 +426,8 @@ async function editSavedCard(req, res) {
 
     if (cardNumber && String(cardNumber).trim()) {
       const digits = String(cardNumber).replace(/\D/g, '');
-      if (digits.length < 12 || digits.length > 19) {
-        return res.status(400).json({ error: 'Card Number Must Be 12 To 19 Digits.' });
+      if (!isValidCardFormat(digits)) {
+        return res.status(400).json({ error: 'Replacement Card Number Must Be 13 To 19 Digits.' });
       }
       brand = detectCardBrand(digits);
       cardLast4 = digits.slice(-4);

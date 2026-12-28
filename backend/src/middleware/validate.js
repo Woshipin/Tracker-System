@@ -59,8 +59,13 @@ function validateQuery(schema) {
 // 5. 各业务模块 Zod Schema
 const budgetUpsertSchema = z.object({
   category: z.string().trim().min(1, 'Category Is Required.').max(60),
-  budget_month: monthField.optional(),
-  monthly_limit: z.coerce.number().positive('Monthly Limit Must Be Greater Than 0.'),
+  period_type: z.enum(['daily', 'monthly', 'yearly']).optional().default('monthly'),
+  budget_month: z
+    .string()
+    .trim()
+    .regex(/^(\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2})$/, 'Period Must Be YYYY, YYYY-MM, Or YYYY-MM-DD.')
+    .optional(),
+  monthly_limit: z.coerce.number().positive('Budget Limit Must Be Greater Than 0.'),
   alert_threshold_pct: z.coerce.number().min(10).max(100).default(80),
   notes: z.string().max(300).optional().default(''),
 });
@@ -72,6 +77,7 @@ const recurringUpsertSchema = z.object({
   amount: z.coerce.number().positive('Amount Must Be Greater Than 0.'),
   currency: currencyField.optional(),
   payment_method: z.string().trim().max(60).optional().default('duitnow'),
+  tax_relief_category: z.string().trim().max(60).optional().default('none'),
   frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
   next_run_date: isoDateField,
   auto_create: z.boolean().optional().default(true),

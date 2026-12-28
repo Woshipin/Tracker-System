@@ -8,6 +8,7 @@ const { createExpenseWithItems } = require('../../expenses/db/expenses.db');
 const { createIncomeWithItems } = require('../../income/db/income.db');
 const { convertToMyr } = require('../../fx/services/fx.service');
 const { createNotification } = require('../../notifications/db/notifications.db');
+const { evaluateBudgetPaceAlerts } = require('../../budgets/db/budgets.db');
 
 // 1. 计算下一次执行日期（daily / weekly / monthly / yearly）
 function advanceRunDate(dateStr, frequency) {
@@ -21,9 +22,25 @@ function advanceRunDate(dateStr, frequency) {
   return dt.toISOString().slice(0, 10);
 }
 
+// 1b. 判断该周期规则在当前周期（今日/本月/今年）是否已经执行过
+function hasRunInCurrentPeriod(rule, todayStr = formatPgDate(new Date())) {
+  if (!rule || !rule.last_run_date) return false;
+  const last = formatPgDate(rule.last_run_date);
+  if (!last) return false;
+  const freq = String(rule.frequency || 'monthly').toLowerCase();
+  if (freq === 'daily') return last === todayStr;
+  if (freq === 'monthly') return last.slice(0, 7) === todayStr.slice(0, 7);
+  if (freq === 'yearly') return last.slice(0, 4) === todayStr.slice(0, 4);
+  if (freq === 'weekly') {
+    const diffDays = (new Date(`${todayStr}T00:00:00Z`).getTime() - new Date(`${last}T00:00:00Z`).getTime()) / 86400000;
+    return diffDays >= 0 && diffDays < 7;
+  }
+  return false;
+}
+
 function toRuleDto(r) {
   if (!r) return null;
-  return {
+  const dto = {
     id: r.id,
     user_id: r.user_id,
     rule_name: String(r.rule_name || '').toLowerCase(),
@@ -37,13 +54,17 @@ function toRuleDto(r) {
     last_run_date: r.last_run_date ? formatPgDate(r.last_run_date) : null,
     auto_create: Boolean(r.auto_create),
     status: String(r.status || 'active').toLowerCase(),
+    tax_relief_category: String(r.tax_relief_category || 'none').toLowerCase(),
     notes: String(r.notes || ''),
     created_at: r.created_at,
+    updated_at: r.updated_at || r.created_at,
   };
+  dto.already_ran_this_period = hasRunInCurrentPeriod(dto);
+  return dto;
 }
 
 // 2. 查询用户全部周期账单规则
-async function listRules(userId, { entryType = '', status = '', search = '' } = {}) {
+async function listRules(userId, { entryType = '', status = '', frequency = '', search = '' } = {}) {
   const params = [userId];
   const conds = ['user_id = $1'];
   if (entryType && entryType !== 'all') {
@@ -53,6 +74,10 @@ async function listRules(userId, { entryType = '', status = '', search = '' } = 
   if (status && status !== 'all') {
     params.push(status.toLowerCase());
     conds.push(`status = $${params.length}`);
+  }
+  if (frequency && frequency !== 'all') {
+    params.push(frequency.toLowerCase());
+    conds.push(`frequency = $${params.length}`);
   }
   if (search && search.trim()) {
     params.push(`%${search.trim()}%`);
@@ -77,9 +102,9 @@ async function createRule(userId, data) {
   const { rows } = await pool.query(
     `INSERT INTO recurring_rules (
        user_id, rule_name, entry_type, category, amount, currency,
-       payment_method, frequency, next_run_date, auto_create, status, notes
+       payment_method, frequency, next_run_date, auto_create, status, tax_relief_category, notes
      )
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
      RETURNING *`,
     [
       userId,
@@ -93,6 +118,7 @@ async function createRule(userId, data) {
       formatPgDate(data.next_run_date),
       data.auto_create !== false,
       String(data.status || 'active').toLowerCase(),
+      String(data.tax_relief_category || 'none').trim().toLowerCase(),
       String(data.notes || '').trim(),
     ]
   );
@@ -112,9 +138,10 @@ async function updateRule(ruleId, userId, data) {
          next_run_date = COALESCE($8, next_run_date),
          auto_create = COALESCE($9, auto_create),
          status = COALESCE($10, status),
-         notes = COALESCE($11, notes),
+         tax_relief_category = COALESCE($11, tax_relief_category),
+         notes = COALESCE($12, notes),
          updated_at = NOW()
-     WHERE id = $12 AND user_id = $13
+     WHERE id = $13 AND user_id = $14
      RETURNING *`,
     [
       data.rule_name ? String(data.rule_name).trim().toLowerCase() : null,
@@ -127,6 +154,7 @@ async function updateRule(ruleId, userId, data) {
       data.next_run_date ? formatPgDate(data.next_run_date) : null,
       data.auto_create !== undefined ? Boolean(data.auto_create) : null,
       data.status ? String(data.status).toLowerCase() : null,
+      data.tax_relief_category ? String(data.tax_relief_category).trim().toLowerCase() : null,
       data.notes ?? null,
       ruleId,
       userId,
@@ -150,16 +178,16 @@ const KNOWN_SUBSCRIPTION_REGEX =
 async function detectRecurringCandidates(userId) {
   const [expRes, existingRulesRes] = await Promise.all([
     pool.query(
-      `SELECT LOWER(TRIM(items_name)) AS name_key,
+      `SELECT LOWER(TRIM(item_name)) AS name_key,
               LOWER(category) AS category,
               LOWER(payment_method) AS payment_method,
               UPPER(currency) AS currency,
               COUNT(*)::int AS occurrences,
               ROUND(AVG(total_price)::numeric, 2) AS avg_amount,
-              MAX(expense_date) AS last_date
-       FROM expenses
-       WHERE user_id = $1 AND TRIM(items_name) <> ''
-       GROUP BY LOWER(TRIM(items_name)), LOWER(category), LOWER(payment_method), UPPER(currency)
+              MAX(date) AS last_date
+       FROM expense_record
+       WHERE user_id = $1 AND TRIM(item_name) <> ''
+       GROUP BY LOWER(TRIM(item_name)), LOWER(category), LOWER(payment_method), UPPER(currency)
        ORDER BY occurrences DESC, last_date DESC
        LIMIT 40`,
       [userId]
@@ -214,14 +242,14 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
       original_total_price: rule.amount,
       total_tax: 0,
       total_amount: rule.amount,
-      source: 'recurring',
+      entry_source: 'recurring',
       currency: rule.currency,
       exchange_rate: fx.exchange_rate,
       base_amount_myr: fx.base_amount_myr,
       notes: rule.notes || `auto-generated from recurring rule (${rule.frequency})`,
       items_line: [
         {
-          items_name: rule.rule_name,
+          item_name: rule.rule_name,
           quantity: 1,
           original_price: rule.amount,
           tax: 0,
@@ -231,7 +259,7 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
     });
   } else {
     createdRecord = await createExpenseWithItems(rule.user_id, {
-      items_name: rule.rule_name,
+      item_name: rule.rule_name,
       category: rule.category,
       date: runDate,
       time: runTime,
@@ -239,15 +267,15 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
       total_tax: 0,
       total_price: rule.amount,
       payment_method: rule.payment_method,
-      source: 'recurring',
+      entry_source: 'recurring',
       currency: rule.currency,
       exchange_rate: fx.exchange_rate,
       base_amount_myr: fx.base_amount_myr,
-      tax_relief_category: 'none',
+      tax_relief_category: rule.tax_relief_category || 'none',
       notes: rule.notes || `auto-generated from recurring bill (${rule.frequency})`,
       items_line: [
         {
-          items_name: rule.rule_name,
+          item_name: rule.rule_name,
           quantity: 1,
           original_price: rule.amount,
           tax: 0,
@@ -255,6 +283,7 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
         },
       ],
     });
+    await evaluateBudgetPaceAlerts(rule.user_id, runDate).catch(() => {});
   }
 
   let updatedRow;
@@ -339,6 +368,7 @@ async function processDueRecurringRules(userId = null) {
 
 module.exports = {
   advanceRunDate,
+  hasRunInCurrentPeriod,
   listRules,
   getRuleById,
   createRule,

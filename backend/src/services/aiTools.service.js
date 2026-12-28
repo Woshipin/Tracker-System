@@ -167,7 +167,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       for (const item of rawList.slice(0, 20)) {
         const normalized = normalizeExpensePayload({
           ...item,
-          source: 'ai_chat',
+          entry_source: 'ai_chat',
           currency: item.currency || user.currency || 'MYR',
         });
         const fx = await convertToMyr(normalized.total_price, normalized.currency);
@@ -217,10 +217,10 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       const nextPayload = normalizeExpensePayload({
         items_name: args.items_name || target.items_name,
         category: args.category || target.category,
-        date: args.date || target.expense_date,
-        time: args.time || target.expense_time,
+        date: args.date || target.date,
+        time: args.time || target.time,
         payment_method: args.payment_method || target.payment_method,
-        source: target.source || 'manual',
+        entry_source: target.entry_source || 'manual',
         currency: target.currency || user.currency || 'MYR',
         notes: args.notes !== undefined ? args.notes : target.notes,
         total_tax: args.total_tax !== undefined ? toMoney(args.total_tax) : toMoney(target.total_tax),
@@ -280,7 +280,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
             preview: {
               id: target.id,
               label: target.items_name,
-              date: target.expense_date,
+              date: target.date,
               amount: Number(target.total_price || 0),
             },
           },
@@ -352,8 +352,8 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         income_name: args.income_name || target.income_name,
         category: args.category || target.category,
         reference: args.reference !== undefined ? args.reference : target.reference,
-        date: target.income_date,
-        time: target.income_time,
+        date: target.date,
+        time: target.time,
         currency: target.currency || user.currency || 'MYR',
         notes: args.notes !== undefined ? args.notes : target.notes,
         total_amount: args.total_amount !== undefined ? toMoney(args.total_amount) : toMoney(target.total_amount),
@@ -395,7 +395,7 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
             preview: {
               id: target.id,
               label: target.income_name,
-              date: target.income_date,
+              date: target.date,
               amount: Number(target.total_amount || 0),
             },
           },

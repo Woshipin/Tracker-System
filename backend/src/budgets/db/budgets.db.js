@@ -1,29 +1,102 @@
 /**
- * 文件说明：月度分类预算与消费超速预警数据库层（实时聚合 PostgreSQL 支出计算线性消费速度与预计月底超支额）
+ * 文件说明：预算限额与超支预警数据库层（支持 Daily 日 / Monthly 月 / Yearly 年预算限额、绿黄红三色状态与自动通知推送）
  */
 
 const pool = require('../../config/db');
 const { createNotification } = require('../../notifications/db/notifications.db');
 const { monthToDateRange } = require('../../middleware/security');
 
-function getCurrentMonthStr() {
+function getCurrentPeriodValue(periodType = 'monthly') {
   const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  if (periodType === 'daily') return `${y}-${m}-${d}`;
+  if (periodType === 'yearly') return String(y);
+  return `${y}-${m}`;
 }
 
-// 1. 计算单个预算项的实时花费、消费速度与月底预测
-function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
-  const [yStr, mStr] = String(targetMonth || getCurrentMonthStr()).split('-');
-  const y = Number(yStr) || new Date().getFullYear();
-  const m = Number(mStr) || new Date().getMonth() + 1;
+function getCurrentMonthStr() {
+  return getCurrentPeriodValue('monthly');
+}
 
-  const daysInMonth = new Date(y, m, 0).getDate();
+function inferPeriodType(periodValue, explicitType) {
+  if (explicitType === 'daily' || explicitType === 'monthly' || explicitType === 'yearly') {
+    return explicitType;
+  }
+  const val = String(periodValue || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) return 'daily';
+  if (/^\d{4}$/.test(val)) return 'yearly';
+  return 'monthly';
+}
+
+function periodToDateRange(periodType, periodValue) {
   const now = new Date();
-  const isCurrentMonth = now.getFullYear() === y && now.getMonth() + 1 === m;
-  const isPastMonth = y < now.getFullYear() || (y === now.getFullYear() && m < now.getMonth() + 1);
+  if (periodType === 'daily') {
+    const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(periodValue || ''))
+      ? String(periodValue)
+      : getCurrentPeriodValue('daily');
+    const [y, m, d] = clean.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() + 1);
+    return { start: clean, endExclusive: dt.toISOString().slice(0, 10), normalized: clean };
+  }
+  if (periodType === 'yearly') {
+    const y = /^\d{4}$/.test(String(periodValue || ''))
+      ? Number(periodValue)
+      : now.getFullYear();
+    return { start: `${y}-01-01`, endExclusive: `${y + 1}-01-01`, normalized: String(y) };
+  }
+  const cleanMonth = /^\d{4}-\d{2}$/.test(String(periodValue || ''))
+    ? String(periodValue)
+    : getCurrentPeriodValue('monthly');
+  const range = monthToDateRange(cleanMonth);
+  return { ...range, normalized: cleanMonth };
+}
 
-  const daysElapsed = isPastMonth ? daysInMonth : isCurrentMonth ? Math.max(1, now.getDate()) : 1;
-  const daysRemaining = isPastMonth ? 0 : Math.max(0, daysInMonth - daysElapsed);
+// 1. 计算单个预算项的实时花费、消费速度与三色状态（绿 <50% / 黄 50%~threshold / 红 >=threshold 或超支）
+function computeBudgetMetrics(budgetRow, spentAmount) {
+  const periodType = inferPeriodType(budgetRow.budget_month, budgetRow.period_type);
+  const periodVal = budgetRow.budget_month || getCurrentPeriodValue(periodType);
+  const now = new Date();
+
+  let totalDays = 30;
+  let daysElapsed = 1;
+  let daysRemaining = 0;
+  let isPast = false;
+
+  if (periodType === 'daily') {
+    totalDays = 1;
+    const todayStr = getCurrentPeriodValue('daily');
+    isPast = periodVal < todayStr;
+    daysElapsed = 1;
+    daysRemaining = periodVal >= todayStr ? 1 : 0;
+  } else if (periodType === 'yearly') {
+    const y = Number(periodVal) || now.getFullYear();
+    const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    totalDays = isLeap ? 366 : 365;
+    isPast = y < now.getFullYear();
+    if (y === now.getFullYear()) {
+      const startOfYear = new Date(y, 0, 1);
+      daysElapsed = Math.max(1, Math.floor((now - startOfYear) / 86400000) + 1);
+      daysRemaining = Math.max(0, totalDays - daysElapsed);
+    } else if (y > now.getFullYear()) {
+      daysElapsed = 1;
+      daysRemaining = totalDays;
+    } else {
+      daysElapsed = totalDays;
+      daysRemaining = 0;
+    }
+  } else {
+    const [yStr, mStr] = String(periodVal).split('-');
+    const y = Number(yStr) || now.getFullYear();
+    const m = Number(mStr) || now.getMonth() + 1;
+    totalDays = new Date(y, m, 0).getDate();
+    const isCurrentMonth = now.getFullYear() === y && now.getMonth() + 1 === m;
+    isPast = y < now.getFullYear() || (y === now.getFullYear() && m < now.getMonth() + 1);
+    daysElapsed = isPast ? totalDays : isCurrentMonth ? Math.max(1, now.getDate()) : 1;
+    daysRemaining = isPast ? 0 : Math.max(0, totalDays - daysElapsed);
+  }
 
   const limit = Number(budgetRow.monthly_limit || 0);
   const spent = Number(Number(spentAmount || 0).toFixed(2));
@@ -31,9 +104,9 @@ function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
   const usedPct = limit > 0 ? Number(((spent / limit) * 100).toFixed(1)) : 0;
 
   const dailyBurnRate = Number((spent / Math.max(1, daysElapsed)).toFixed(2));
-  const projectedTotal = isPastMonth
+  const projectedTotal = isPast
     ? spent
-    : Number((dailyBurnRate * daysInMonth).toFixed(2));
+    : Number((dailyBurnRate * totalDays).toFixed(2));
   const projectedOvershoot = Number(Math.max(0, projectedTotal - limit).toFixed(2));
   const dailySafeSpend =
     daysRemaining > 0 ? Number((Math.max(0, remaining) / daysRemaining).toFixed(2)) : 0;
@@ -42,15 +115,18 @@ function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
   let paceStatus = 'on_track';
   if (spent >= limit && limit > 0) {
     paceStatus = 'exceeded';
-  } else if (usedPct >= threshold || (projectedTotal > limit && spent > 0)) {
+  } else if (usedPct >= threshold) {
     paceStatus = 'pace_warning';
+  } else if (usedPct >= 50) {
+    paceStatus = 'approaching';
   }
 
   return {
     id: budgetRow.id,
     user_id: budgetRow.user_id,
     category: String(budgetRow.category || 'other').toLowerCase(),
-    budget_month: budgetRow.budget_month,
+    period_type: periodType,
+    budget_month: periodVal,
     monthly_limit: limit,
     alert_threshold_pct: threshold,
     notes: budgetRow.notes || '',
@@ -61,7 +137,7 @@ function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
     projected_total: projectedTotal,
     projected_overshoot: projectedOvershoot,
     daily_safe_spend: dailySafeSpend,
-    days_in_month: daysInMonth,
+    days_in_month: totalDays,
     days_elapsed: daysElapsed,
     days_remaining: daysRemaining,
     pace_status: paceStatus,
@@ -70,46 +146,82 @@ function computeBudgetMetrics(budgetRow, spentAmount, targetMonth) {
   };
 }
 
-// 2. 查询用户某月全部预算并关联实时支出数据
-async function listBudgetsWithProgress(userId, month = '') {
-  const targetMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : getCurrentMonthStr();
+// 2. 查询用户全部或指定周期预算并关联实时支出数据
+async function listBudgetsWithProgress(userId, periodOrOpts = '') {
+  let periodTypeFilter = 'all';
+  let periodValueFilter = '';
 
-  const range = monthToDateRange(targetMonth);
-  const [budgetsRes, spendRes] = await Promise.all([
-    pool.query(
-      `SELECT * FROM budgets WHERE user_id = $1 AND budget_month = $2 ORDER BY category ASC`,
-      [userId, targetMonth]
-    ),
-    pool.query(
-      `SELECT LOWER(category) AS category,
-              COALESCE(SUM(CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_price END), 0)::numeric(12,2) AS spent
-       FROM expenses
-       WHERE user_id = $1 AND expense_date >= $2::date AND expense_date < $3::date
-       GROUP BY LOWER(category)`,
-      [userId, range.start, range.endExclusive]
-    ),
-  ]);
-
-  const spentMap = new Map();
-  let totalAllCategorySpend = 0;
-  for (const r of spendRes.rows) {
-    const val = Number(r.spent || 0);
-    spentMap.set(r.category, val);
-    totalAllCategorySpend += val;
+  if (typeof periodOrOpts === 'string') {
+    if (periodOrOpts) {
+      periodTypeFilter = inferPeriodType(periodOrOpts);
+      periodValueFilter = periodOrOpts;
+    }
+  } else if (periodOrOpts && typeof periodOrOpts === 'object') {
+    periodTypeFilter = periodOrOpts.periodType || 'all';
+    periodValueFilter = periodOrOpts.month || periodOrOpts.periodValue || '';
   }
 
-  const items = budgetsRes.rows.map((b) => {
+  const params = [userId];
+  const conds = ['user_id = $1'];
+  if (periodTypeFilter && periodTypeFilter !== 'all') {
+    params.push(periodTypeFilter);
+    conds.push(`period_type = $${params.length}`);
+  }
+  if (periodValueFilter) {
+    params.push(periodValueFilter);
+    conds.push(`budget_month = $${params.length}`);
+  }
+
+  const { rows: budgetRows } = await pool.query(
+    `SELECT * FROM budgets WHERE ${conds.join(' AND ')} ORDER BY period_type ASC, budget_month DESC, category ASC`,
+    params
+  );
+
+  // 按不同的 (start, endExclusive) 周期分组聚合支出，避免 N+1 查询
+  const rangeGroups = new Map();
+  for (const row of budgetRows) {
+    const pType = inferPeriodType(row.budget_month, row.period_type);
+    const range = periodToDateRange(pType, row.budget_month);
+    const key = `${range.start}|${range.endExclusive}`;
+    if (!rangeGroups.has(key)) {
+      rangeGroups.set(key, { start: range.start, endExclusive: range.endExclusive, spentMap: new Map(), totalAll: 0 });
+    }
+  }
+
+  await Promise.all(
+    Array.from(rangeGroups.values()).map(async (grp) => {
+      const { rows } = await pool.query(
+        `SELECT LOWER(category) AS category,
+                COALESCE(SUM(CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_price END), 0)::numeric(12,2) AS spent
+         FROM expense_record
+         WHERE user_id = $1 AND date >= $2::date AND date < $3::date
+         GROUP BY LOWER(category)`,
+        [userId, grp.start, grp.endExclusive]
+      );
+      for (const r of rows) {
+        const val = Number(r.spent || 0);
+        grp.spentMap.set(r.category, val);
+        grp.totalAll += val;
+      }
+    })
+  );
+
+  const items = budgetRows.map((b) => {
+    const pType = inferPeriodType(b.budget_month, b.period_type);
+    const range = periodToDateRange(pType, b.budget_month);
+    const grp = rangeGroups.get(`${range.start}|${range.endExclusive}`);
     const cat = String(b.category || '').toLowerCase();
-    const spent = cat === 'all' ? totalAllCategorySpend : spentMap.get(cat) || 0;
-    return computeBudgetMetrics(b, spent, targetMonth);
+    const spent = cat === 'all' ? (grp?.totalAll || 0) : (grp?.spentMap.get(cat) || 0);
+    return computeBudgetMetrics(b, spent);
   });
 
   const totalBudget = Number(items.reduce((s, x) => s + x.monthly_limit, 0).toFixed(2));
   const totalSpent = Number(items.reduce((s, x) => s + x.spent_amount, 0).toFixed(2));
-  const alertsCount = items.filter((x) => x.pace_status !== 'on_track').length;
+  const alertsCount = items.filter((x) => x.pace_status === 'pace_warning' || x.pace_status === 'exceeded').length;
 
   return {
-    budget_month: targetMonth,
+    budget_month: periodValueFilter || getCurrentMonthStr(),
+    period_type: periodTypeFilter,
     budgets: items,
     summary: {
       total_budget: totalBudget,
@@ -121,20 +233,22 @@ async function listBudgetsWithProgress(userId, month = '') {
   };
 }
 
-// 3. 新增或更新当月分类预算
+// 3. 新增或更新预算（支持 daily / monthly / yearly）
 async function upsertBudget(userId, data) {
-  const month = data.budget_month || getCurrentMonthStr();
+  const periodType = inferPeriodType(data.budget_month, data.period_type);
+  const periodVal = data.budget_month || getCurrentPeriodValue(periodType);
   const cat = String(data.category || 'other').trim().toLowerCase();
   const { rows } = await pool.query(
-    `INSERT INTO budgets (user_id, category, budget_month, monthly_limit, alert_threshold_pct, notes)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (user_id, category, budget_month) DO UPDATE
+    `INSERT INTO budgets (user_id, category, period_type, budget_month, monthly_limit, alert_threshold_pct, last_alert_level, notes)
+     VALUES ($1, $2, $3, $4, $5, $6, 'none', $7)
+     ON CONFLICT (user_id, category, period_type, budget_month) DO UPDATE
      SET monthly_limit = EXCLUDED.monthly_limit,
          alert_threshold_pct = EXCLUDED.alert_threshold_pct,
+         last_alert_level = 'none',
          notes = EXCLUDED.notes,
          updated_at = NOW()
      RETURNING *`,
-    [userId, cat, month, Number(data.monthly_limit), Number(data.alert_threshold_pct || 80), data.notes || '']
+    [userId, cat, periodType, periodVal, Number(data.monthly_limit), Number(data.alert_threshold_pct || 80), data.notes || '']
   );
   return rows[0];
 }
@@ -144,15 +258,18 @@ async function updateBudgetById(budgetId, userId, data) {
   const { rows } = await pool.query(
     `UPDATE budgets
      SET category = COALESCE($1, category),
-         budget_month = COALESCE($2, budget_month),
-         monthly_limit = COALESCE($3, monthly_limit),
-         alert_threshold_pct = COALESCE($4, alert_threshold_pct),
-         notes = COALESCE($5, notes),
+         period_type = COALESCE($2, period_type),
+         budget_month = COALESCE($3, budget_month),
+         monthly_limit = COALESCE($4, monthly_limit),
+         alert_threshold_pct = COALESCE($5, alert_threshold_pct),
+         last_alert_level = 'none',
+         notes = COALESCE($6, notes),
          updated_at = NOW()
-     WHERE id = $6 AND user_id = $7
+     WHERE id = $7 AND user_id = $8
      RETURNING *`,
     [
       data.category ? String(data.category).toLowerCase() : null,
+      data.period_type || null,
       data.budget_month || null,
       data.monthly_limit !== undefined ? Number(data.monthly_limit) : null,
       data.alert_threshold_pct !== undefined ? Number(data.alert_threshold_pct) : null,
@@ -173,14 +290,31 @@ async function deleteBudgetById(budgetId, userId) {
   return rowCount > 0;
 }
 
-// 6. 自动评估某用户的预算消费速度并推送系统预警通知（由支出新增/修改后异步触发）
-async function evaluateBudgetPaceAlerts(userId, month = '') {
-  const targetMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : getCurrentMonthStr();
-  const data = await listBudgetsWithProgress(userId, targetMonth);
+// 6. 自动评估某用户的日/月/年预算并推送系统预警通知
+async function evaluateBudgetPaceAlerts(userId, dateOrPeriod = '') {
+  const clean = String(dateOrPeriod || '').trim();
+  const targetPeriods = new Set();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    targetPeriods.add(clean);
+    targetPeriods.add(clean.slice(0, 7));
+    targetPeriods.add(clean.slice(0, 4));
+  } else if (/^\d{4}-\d{2}$/.test(clean)) {
+    targetPeriods.add(clean);
+    targetPeriods.add(clean.slice(0, 4));
+  } else if (/^\d{4}$/.test(clean)) {
+    targetPeriods.add(clean);
+  } else {
+    targetPeriods.add(getCurrentPeriodValue('daily'));
+    targetPeriods.add(getCurrentPeriodValue('monthly'));
+    targetPeriods.add(getCurrentPeriodValue('yearly'));
+  }
+
+  const data = await listBudgetsWithProgress(userId, { periodType: 'all' });
   const triggered = [];
 
   for (const b of data.budgets) {
-    if (b.pace_status === 'on_track') continue;
+    if (!targetPeriods.has(b.budget_month)) continue;
+    if (b.pace_status !== 'exceeded' && b.pace_status !== 'pace_warning') continue;
 
     const currentRowRes = await pool.query(
       'SELECT last_alert_level FROM budgets WHERE id = $1 LIMIT 1',
@@ -193,14 +327,15 @@ async function evaluateBudgetPaceAlerts(userId, month = '') {
       continue;
     }
 
+    const periodLabel = b.period_type === 'daily' ? 'Daily' : b.period_type === 'yearly' ? 'Yearly' : 'Monthly';
     const title =
       nextLevel === 'exceeded'
-        ? `Budget Exceeded: ${b.category.toUpperCase()} (${b.used_pct}%)`
-        : `Budget Pace Warning: ${b.category.toUpperCase()} (${b.used_pct}%)`;
+        ? `${periodLabel} Budget Exceeded: ${b.category.toUpperCase()} (${b.used_pct}%)`
+        : `${periodLabel} Budget Alert: ${b.category.toUpperCase()} (${b.used_pct}%)`;
     const msg =
       nextLevel === 'exceeded'
-        ? `Your ${b.category} spending reached RM ${b.spent_amount.toFixed(2)} against your RM ${b.monthly_limit.toFixed(2)} monthly budget for ${targetMonth}.`
-        : `At RM ${b.daily_burn_rate.toFixed(2)}/day, your ${b.category} spending is projected to reach RM ${b.projected_total.toFixed(2)} (budget RM ${b.monthly_limit.toFixed(2)}). Safe daily spend left: RM ${b.daily_safe_spend.toFixed(2)}.`;
+        ? `Your ${b.category} spending reached RM ${b.spent_amount.toFixed(2)} against your RM ${b.monthly_limit.toFixed(2)} ${periodLabel.toLowerCase()} limit (${b.budget_month}).`
+        : `Your ${b.category} spending reached ${b.used_pct}% (RM ${b.spent_amount.toFixed(2)} / RM ${b.monthly_limit.toFixed(2)}) of your ${periodLabel.toLowerCase()} limit (${b.budget_month}).`;
 
     await createNotification({
       userId,
@@ -215,13 +350,14 @@ async function evaluateBudgetPaceAlerts(userId, month = '') {
       nextLevel,
       b.id,
     ]);
-    triggered.push({ budgetId: b.id, category: b.category, level: nextLevel });
+    triggered.push({ budgetId: b.id, category: b.category, periodType: b.period_type, level: nextLevel });
   }
   return triggered;
 }
 
 module.exports = {
   getCurrentMonthStr,
+  getCurrentPeriodValue,
   computeBudgetMetrics,
   listBudgetsWithProgress,
   upsertBudget,

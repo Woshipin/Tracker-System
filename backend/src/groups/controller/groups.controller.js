@@ -92,6 +92,22 @@ async function addMember(req, res) {
   }
 }
 
+async function updateMember(req, res) {
+  try {
+    const name = String(req.body?.member_name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Member Name Is Required.' });
+    const member = await groupsDb.updateMember(req.params.id, req.user.id, req.params.memberId, {
+      member_name: name,
+      email: req.body?.email,
+    });
+    if (!member) return res.status(404).json({ error: 'Member Not Found.' });
+    const group = await groupsDb.getGroupById(req.params.id, req.user.id);
+    return res.json({ message: 'Member Updated Successfully.', member, group });
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
 async function removeMember(req, res) {
   try {
     const ok = await groupsDb.removeMember(req.params.id, req.user.id, req.params.memberId);
@@ -161,6 +177,7 @@ module.exports = {
   update,
   remove,
   addMember,
+  updateMember,
   removeMember,
   addExpense,
   removeExpense,

@@ -15,7 +15,7 @@ async function runSplitsMigration() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS expense_splits (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        expense_id UUID NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+        expense_id UUID NOT NULL REFERENCES expense_record(id) ON DELETE CASCADE,
         owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         friend_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
         friend_record_id UUID REFERENCES friend_records(id) ON DELETE SET NULL,
@@ -53,8 +53,18 @@ async function runSplitsMigration() {
     await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS payment_method VARCHAR(60) NOT NULL DEFAULT 'cash';`);
     await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS split_mode VARCHAR(20) NOT NULL DEFAULT 'items';`);
     await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS items_line JSONB NOT NULL DEFAULT '[]'::jsonb;`);
+    await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS unsplit_original_total_price NUMERIC(12, 2);`);
+    await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS unsplit_total_tax NUMERIC(12, 2);`);
+    await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS unsplit_total_price NUMERIC(12, 2);`);
+    await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS split_divisor INT NOT NULL DEFAULT 1;`);
     await client.query(`ALTER TABLE expense_splits ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);`);
     await client.query(`UPDATE expense_splits SET share_token = encode(gen_random_bytes(16), 'hex') WHERE share_token IS NULL OR share_token = '';`);
+    await client.query(`
+      UPDATE expense_splits sp
+      SET items_name = LOWER(e.item_name)
+      FROM expense_record e
+      WHERE sp.expense_id = e.id AND (sp.items_name IS NULL OR sp.items_name = '' OR sp.items_name = 'undefined');
+    `);
     await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_splits_share_token ON expense_splits(share_token);');
 
     // 2. 百万级查询与 7 天逾期未付款快速检索索引

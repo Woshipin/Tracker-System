@@ -30,8 +30,11 @@ function appendTimestampRangeConditions(col, { month = '', startDate = '', endDa
   }
 }
 
-// 1. 获取用户保存的支付卡
-async function getUserCards(userId, { search = '', brand = '' } = {}) {
+// 1. 获取用户保存的支付卡（支持品牌、自动续费状态、关键字与日期区间筛选）
+async function getUserCards(
+  userId,
+  { search = '', brand = '', autoRenew = '', month = '', startDate = '', endDate = '' } = {}
+) {
   const params = [userId];
   const conditions = ['user_id = $1'];
   if (search && search.trim()) {
@@ -40,9 +43,14 @@ async function getUserCards(userId, { search = '', brand = '' } = {}) {
     conditions.push(`(cardholder_name ILIKE $${idx} OR card_last4 ILIKE $${idx})`);
   }
   if (brand && brand !== 'All') {
-    params.push(brand);
-    conditions.push(`brand = $${params.length}`);
+    params.push(brand.trim());
+    conditions.push(`LOWER(brand) = LOWER($${params.length})`);
   }
+  if (autoRenew && autoRenew !== 'All') {
+    const wantOn = autoRenew === 'on' || autoRenew === 'true';
+    conditions.push(`auto_renew_consent = ${wantOn ? 'TRUE' : 'FALSE'}`);
+  }
+  appendTimestampRangeConditions('created_at', { month, startDate, endDate }, params, conditions);
   const { rows } = await pool.query(
     `SELECT * FROM payment_cards WHERE ${conditions.join(' AND ')} ORDER BY is_default DESC, created_at DESC LIMIT 100`,
     params
@@ -180,6 +188,20 @@ async function getUserActiveSubscription(userId) {
     [userId]
   );
   return rows[0] || null;
+}
+
+// 3b. 获取用户全部订阅计划记录（My Subscription Plans 列表）
+async function getUserSubscriptions(userId) {
+  const { rows } = await pool.query(
+    `SELECT s.*, pc.brand AS card_brand, pc.card_last4, pc.card_masked, pc.expiry_date AS card_expiry
+     FROM subscriptions s
+     LEFT JOIN payment_cards pc ON pc.id = s.payment_card_id
+     WHERE s.user_id = $1
+     ORDER BY s.created_at DESC
+     LIMIT 100`,
+    [userId]
+  );
+  return rows;
 }
 
 // 4. 分页筛选查询个人交易记录（支持 1M+ 级别数据）
@@ -445,6 +467,7 @@ module.exports = {
   updateCard,
   deleteCard,
   getUserActiveSubscription,
+  getUserSubscriptions,
   getUserTransactions,
   getAdminSubscriptionRecords,
   getAdminTransactions,

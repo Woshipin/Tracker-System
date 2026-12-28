@@ -22,6 +22,7 @@ router.put('/:id', verifyAccessToken, requirePageAccess('groups'), validateUuidP
 router.delete('/:id', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), ctrl.remove);
 
 router.post('/:id/members', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), ctrl.addMember);
+router.put('/:id/members/:memberId', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('memberId'), ctrl.updateMember);
 router.delete('/:id/members/:memberId', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('memberId'), ctrl.removeMember);
 
 router.post('/:id/expenses', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateBody(tripExpenseSchema), ctrl.addExpense);

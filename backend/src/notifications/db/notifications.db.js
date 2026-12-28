@@ -110,9 +110,46 @@ async function markAllNotificationsRead(userId) {
   await invalidateUserNotificationCaches(userId);
 }
 
+// 5. 删除单条已读通知（未读通知禁止删除）
+async function deleteReadNotification(id, userId) {
+  const { rows: existing } = await pool.query(
+    'SELECT id, title, is_read FROM notifications WHERE id = $1 AND user_id = $2 LIMIT 1',
+    [id, userId]
+  );
+  if (!existing[0]) return { status: 'not_found' };
+  if (!existing[0].is_read) return { status: 'unread', title: existing[0].title };
+
+  await pool.query('DELETE FROM notifications WHERE id = $1 AND user_id = $2 AND is_read = TRUE', [id, userId]);
+  await invalidateUserNotificationCaches(userId);
+  return { status: 'deleted', title: existing[0].title };
+}
+
+// 6. 批量删除已读通知（自动拦截未读通知，仅删除 is_read = TRUE 的记录）
+async function bulkDeleteReadNotifications(ids, userId) {
+  const { rows: targets } = await pool.query(
+    'SELECT id, is_read FROM notifications WHERE id = ANY($1::uuid[]) AND user_id = $2',
+    [ids, userId]
+  );
+  const readIds = targets.filter((r) => r.is_read).map((r) => r.id);
+  const unreadCount = targets.filter((r) => !r.is_read).length;
+
+  if (readIds.length === 0) {
+    return { deletedCount: 0, skippedUnreadCount: unreadCount };
+  }
+
+  const { rowCount } = await pool.query(
+    'DELETE FROM notifications WHERE id = ANY($1::uuid[]) AND user_id = $2 AND is_read = TRUE',
+    [readIds, userId]
+  );
+  await invalidateUserNotificationCaches(userId);
+  return { deletedCount: rowCount || 0, skippedUnreadCount: unreadCount };
+}
+
 module.exports = {
   createNotification,
   listUserNotifications,
   markNotificationRead,
   markAllNotificationsRead,
+  deleteReadNotification,
+  bulkDeleteReadNotifications,
 };

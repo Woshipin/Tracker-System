@@ -31,15 +31,16 @@ const notificationsRoutes = require('./notifications/route/notifications.route')
 const dashboardRoutes = require('./dashboard/route/dashboard.route');
 const auditRoutes = require('./audit/route/audit.route');
 const fxRoutes = require('./fx/route/fx.route');
+const masterRoutes = require('./master/route/master.route');
 const budgetsRoutes = require('./budgets/route/budgets.route');
 const recurringRoutes = require('./recurring/route/recurring.route');
 const groupsRoutes = require('./groups/route/groups.route');
 const reportsRoutes = require('./reports/route/reports.route');
 
 // 2. 注册 BullMQ / 轻量异步任务处理器
-registerJobHandler('check_budget_pace_alerts', async ({ userId, month }) => {
+registerJobHandler('check_budget_pace_alerts', async ({ userId, date, month }) => {
   if (!userId) return { skipped: true };
-  return evaluateBudgetPaceAlerts(userId, month);
+  return evaluateBudgetPaceAlerts(userId, date || month);
 });
 registerJobHandler('run_due_recurring_bills', async ({ userId = null } = {}) => {
   return processDueRecurringRules(userId);
@@ -130,6 +131,7 @@ app.use('/api/notifications', notificationsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/audit-logs', auditRoutes);
 app.use('/api/fx', fxRoutes);
+app.use('/api/master', masterRoutes);
 app.use('/api/budgets', budgetsRoutes);
 app.use('/api/recurring', recurringRoutes);
 app.use('/api/groups', groupsRoutes);

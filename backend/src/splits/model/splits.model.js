@@ -12,7 +12,7 @@ function toSplitLineItem(it) {
   const total = Number(it.total_price ?? it.lineTotal ?? Number((qty * orig + tax).toFixed(2)));
   return {
     id: it.id || '',
-    items_name: String(it.items_name ?? it.itemName ?? '').toLowerCase(),
+    items_name: String(it.item_name ?? it.items_name ?? it.itemName ?? '').toLowerCase(),
     quantity: Number(qty.toFixed(2)),
     original_price: Number(orig.toFixed(2)),
     tax: Number(tax.toFixed(2)),
@@ -50,6 +50,10 @@ function toSplitDto(row) {
     original_total_price: Number(row.original_total_price ?? row.subtotal ?? 0),
     total_tax: Number(row.total_tax ?? row.tax_share ?? 0),
     total_price: Number(row.total_price ?? row.total_amount ?? 0),
+    unsplit_original_total_price: Number(row.unsplit_original_total_price ?? row.original_total_price ?? row.subtotal ?? 0),
+    unsplit_total_tax: Number(row.unsplit_total_tax ?? row.total_tax ?? row.tax_share ?? 0),
+    unsplit_total_price: Number(row.unsplit_total_price ?? row.total_price ?? row.total_amount ?? 0),
+    split_divisor: Math.max(1, Number(row.split_divisor) || 1),
     payment_method: String(row.payment_method || 'cash').toLowerCase(),
     status: normalizedStatus,
     split_mode: String(row.split_mode || 'items').toLowerCase(),
