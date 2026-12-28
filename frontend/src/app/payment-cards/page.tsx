@@ -17,25 +17,14 @@ import { Modal } from '@/components/Modal';
 import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
 
-// 1. 卡号与有效期输入格式化辅助函数
-function formatCardNumberInput(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 19);
-  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-}
-
-function formatExpiryInput(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 4);
-  if (digits.length >= 3) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  return digits;
-}
-
-function detectBrandPreview(digits: string): string {
-  if (/^4/.test(digits)) return 'Visa';
-  if (/^(5[1-5]|2[2-7])/.test(digits)) return 'Mastercard';
-  if (/^3[47]/.test(digits)) return 'American Express';
-  if (/^62/.test(digits)) return 'UnionPay';
-  return 'Visa';
-}
+import {
+  detectCardBrand,
+  formatCardNumberInput,
+  formatCvvInput,
+  formatExpiryInput,
+  isExpiryValidAndNotExpired,
+  isValidCardFormat,
+} from '@/lib/cardValidation';
 
 export default function MyPaymentCardsPage() {
   const { canAccessPage, refreshNotificationCount } = useAuth();
@@ -48,6 +37,10 @@ export default function MyPaymentCardsPage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState('All');
+  const [autoRenewFilter, setAutoRenewFilter] = useState('All');
+  const [month, setMonth] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
   // 3. 弹窗状态（Add / Edit / View / Delete）
   const [formOpen, setFormOpen] = useState(false);
@@ -83,6 +76,10 @@ export default function MyPaymentCardsPage() {
         const qs = new URLSearchParams();
         if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
         if (brandFilter !== 'All') qs.set('brand', brandFilter);
+        if (autoRenewFilter !== 'All') qs.set('autoRenew', autoRenewFilter);
+        if (month) qs.set('month', month);
+        if (startDate) qs.set('startDate', startDate);
+        if (endDate) qs.set('endDate', endDate);
 
         const res = await apiRequest<any>(`/subscriptions/cards?${qs.toString()}`);
         setCards(res.cards || []);
@@ -94,7 +91,7 @@ export default function MyPaymentCardsPage() {
         setRefreshing(false);
       }
     },
-    [canAccessPage, debouncedSearch, brandFilter, showError, showSuccess]
+    [canAccessPage, debouncedSearch, brandFilter, autoRenewFilter, month, startDate, endDate, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -140,25 +137,25 @@ export default function MyPaymentCardsPage() {
     setFormOpen(true);
   };
 
-  // 6. 表单校验并提交 Add / Edit 请求
+  // 6. 表单校验并提交 Add / Edit 请求（真实银行卡格式 + 10年内有效期 + 3-4位CVV，支持开发与生产通用）
   const validateForm = () => {
     const next: Record<string, string> = {};
     const digits = cardNumber.replace(/\D/g, '');
-    if (!cardholderName.trim()) {
-      next.cardholderName = 'Cardholder Name Is Required.';
+    if (!cardholderName.trim() || !/^[a-zA-Z\s.'-]{2,80}$/.test(cardholderName.trim())) {
+      next.cardholderName = 'Enter A Valid Cardholder Name (Letters Only).';
     }
     if (!editingCard) {
-      if (digits.length < 12 || digits.length > 19) {
-        next.cardNumber = 'Card Number Must Be 12 To 19 Digits.';
+      if (!isValidCardFormat(digits)) {
+        next.cardNumber = 'Card Number Must Be 13 To 19 Digits.';
       }
       if (!/^\d{3,4}$/.test(cvv.trim())) {
         next.cvv = 'CVV Must Be 3 Or 4 Digits.';
       }
-    } else if (cardNumber.trim() && (digits.length < 12 || digits.length > 19)) {
-      next.cardNumber = 'Replacement Card Number Must Be 12 To 19 Digits.';
+    } else if (cardNumber.trim() && !isValidCardFormat(digits)) {
+      next.cardNumber = 'Replacement Card Number Must Be 13 To 19 Digits.';
     }
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiryDate.trim())) {
-      next.expiryDate = 'Expiry Date Must Follow MM/YY Format (e.g. 09/29).';
+    if (!isExpiryValidAndNotExpired(expiryDate)) {
+      next.expiryDate = 'Expiry Must Be Valid MM/YY, Not Expired, And Within 10 Years.';
     }
     setFormErrors(next);
     return Object.keys(next).length === 0;
@@ -230,7 +227,7 @@ export default function MyPaymentCardsPage() {
 
   const previewDigits = cardNumber.replace(/\D/g, '');
   const previewBrand = previewDigits
-    ? detectBrandPreview(previewDigits)
+    ? detectCardBrand(previewDigits)
     : editingCard?.brand || 'Visa';
   const previewNumber = cardNumber.trim()
     ? cardNumber
@@ -247,6 +244,12 @@ export default function MyPaymentCardsPage() {
           search={search}
           onSearchChange={setSearch}
           searchPlaceholder="Search Cardholder Or Last 4 Digits..."
+          month={month}
+          onMonthChange={setMonth}
+          startDate={startDate}
+          onStartDateChange={setStartDate}
+          endDate={endDate}
+          onEndDateChange={setEndDate}
           status={brandFilter}
           onStatusChange={setBrandFilter}
           statusLabel="Brand"
@@ -257,9 +260,24 @@ export default function MyPaymentCardsPage() {
             { value: 'American Express', label: 'Amex' },
             { value: 'UnionPay', label: 'UnionPay' },
           ]}
+          extraFilterSlot={
+            <select
+              value={autoRenewFilter}
+              onChange={(e) => setAutoRenewFilter(e.target.value)}
+              className="ledger-input w-full sm:w-auto min-w-[155px] py-2 text-xs"
+            >
+              <option value="All">Auto-Renew: All</option>
+              <option value="on">Auto-Renewal On</option>
+              <option value="off">Manual Only</option>
+            </select>
+          }
           onReset={() => {
             setSearch('');
             setBrandFilter('All');
+            setAutoRenewFilter('All');
+            setMonth('');
+            setStartDate('');
+            setEndDate('');
           }}
           onRefresh={() => loadCards(true)}
           refreshing={refreshing}
@@ -445,7 +463,7 @@ export default function MyPaymentCardsPage() {
                   onFocus={() => setShowCardBack(true)}
                   onBlur={() => setShowCardBack(false)}
                   onChange={(e) => {
-                    setCvv(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setCvv(formatCvvInput(e.target.value));
                     setFormErrors((p) => ({ ...p, cvv: '' }));
                   }}
                   placeholder="123"

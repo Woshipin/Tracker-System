@@ -4,6 +4,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Check, Crown, FileCheck2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
@@ -42,14 +43,13 @@ interface SavedCard {
   expiryDate: string;
 }
 
-function formatCardNumberInput(raw: string): string {
-  return raw.replace(/\D/g, '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim();
-}
-
-function formatExpiryInput(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 4);
-  return digits.length >= 3 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
-}
+import {
+  formatCardNumberInput,
+  formatCvvInput,
+  formatExpiryInput,
+  isExpiryValidAndNotExpired,
+  isValidCardFormat,
+} from '@/lib/cardValidation';
 
 export default function BillingPlansPage() {
   const { user, canAccessPage, refreshUser } = useAuth();
@@ -57,6 +57,7 @@ export default function BillingPlansPage() {
 
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [subscription, setSubscription] = useState<any>(null);
+  const [subscriptions, setSubscriptions] = useState<any[]>([]);
   const [cards, setCards] = useState<SavedCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -90,8 +91,9 @@ export default function BillingPlansPage() {
         ]);
         setPlans(plansRes.plans || []);
         setSubscription(billingRes.subscription || null);
+        setSubscriptions(billingRes.subscriptions || []);
         setCards(billingRes.cards || []);
-        if (showToast) showSuccess('Plans Refreshed', 'Subscription Plans Synced With Database.');
+        if (showToast) showSuccess('My Subscription Plans Refreshed', 'Subscription Plan Records Synced With Database.');
       } catch (err: any) {
         showError('Failed To Load Plans', err.message);
       } finally {
@@ -105,6 +107,23 @@ export default function BillingPlansPage() {
   useEffect(() => {
     loadData(false);
   }, [loadData]);
+
+  // 若从 Header / Login / Register 的 Subscription Plans 页面带 ?selectPlan= 跳转，自动打开对应结账弹窗
+  useEffect(() => {
+    if (typeof window === 'undefined' || plans.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const selectPlanId = params.get('selectPlan');
+    const cycleParam = params.get('cycle');
+    if (cycleParam === 'annual' || cycleParam === 'monthly') {
+      setBillingCycle(cycleParam);
+    }
+    if (selectPlanId) {
+      const matched = plans.find((p) => p.id === selectPlanId);
+      if (matched) {
+        openPaymentModal(matched);
+      }
+    }
+  }, [plans]);
 
   const openPaymentModal = (plan: PlanItem) => {
     setPaymentModalPlan(plan);
@@ -126,19 +145,24 @@ export default function BillingPlansPage() {
     : 0;
   const isPaidPlan = modalPrice > 0;
 
-  // 2. 结账红框表单验证
+  // 2. 结账红框表单验证（真实银行卡格式 + 10年内未过期有效期 + 3-4位CVV，支持开发与生产通用）
   const validatePayment = () => {
     const next: Record<string, string> = {};
     if (isPaidPlan) {
       if (!useSavedCardId) {
-        if (!cardholderName.trim()) next.cardholderName = 'Cardholder Name Is Required.';
-        if (cardNumber.replace(/\D/g, '').length < 16) {
-          next.cardNumber = 'Please Enter A Valid 16-Digit Card Number.';
+        const digits = cardNumber.replace(/\D/g, '');
+        if (!cardholderName.trim() || !/^[a-zA-Z\s.'-]{2,80}$/.test(cardholderName.trim())) {
+          next.cardholderName = 'Enter A Valid Cardholder Name (Letters Only).';
         }
-        if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiryDate.trim())) {
-          next.expiryDate = 'Enter Valid Expiry (MM/YY).';
+        if (!isValidCardFormat(digits)) {
+          next.cardNumber = 'Card Number Must Be 13 To 19 Digits.';
         }
-        if (!/^\d{3,4}$/.test(cvv.trim())) next.cvv = 'Enter Valid 3 Or 4-Digit CVV.';
+        if (!isExpiryValidAndNotExpired(expiryDate)) {
+          next.expiryDate = 'Enter Valid Expiry (MM/YY, Not Expired, Within 10 Years).';
+        }
+        if (!/^\d{3,4}$/.test(cvv.trim())) {
+          next.cvv = 'Enter Valid 3 Or 4-Digit CVV.';
+        }
       }
       if (!termsAccepted) {
         next.termsAccepted = 'You Must Agree To The Payment Conditions.';
@@ -182,12 +206,13 @@ export default function BillingPlansPage() {
     }
   };
 
-  const handleToggleAutoRenew = async (enable: boolean) => {
-    if (!subscription || togglingRenew) return;
+  const handleToggleAutoRenew = async (enable: boolean, targetSubId?: string) => {
+    const subId = targetSubId || subscription?.id;
+    if (!subId || togglingRenew) return;
     setTogglingRenew(true);
     try {
       const res = await withMinDelay(
-        apiRequest(`/subscriptions/${subscription.id}/auto-renew`, {
+        apiRequest(`/subscriptions/${subId}/auto-renew`, {
           method: 'PATCH',
           body: { autoRenew: enable },
         }),
@@ -207,15 +232,15 @@ export default function BillingPlansPage() {
 
   return (
     <AppShell
-      title="Subscription Plans"
-      subtitle="Choose Or Upgrade Your Plan — Click A Plan Button To Open Realistic Card Checkout"
+      title="My Subscription Plans"
+      subtitle="View Your Subscription Plan Records, Toggle Auto-Renew & Manage Active Billing"
       requiredPageKey="billing"
     >
       {loading ? (
-        <div className="ledger-card p-8 text-center text-sm text-[#64748B]">Loading Plans...</div>
+        <div className="ledger-card p-8 text-center text-sm text-[#64748B]">Loading My Subscription Plans...</div>
       ) : (
         <div className="space-y-5">
-          {/* 当前套餐概览 + Refresh 按钮 */}
+          {/* 当前套餐概览 + Auto-Renew 开关 + 浏览全部套餐入口 */}
           <div className="ledger-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
@@ -242,16 +267,10 @@ export default function BillingPlansPage() {
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 <span>Refresh</span>
               </button>
-              {currentRole === 'premium_user' && luxuryPlan && (
-                <button
-                  type="button"
-                  onClick={() => openPaymentModal(luxuryPlan)}
-                  className="btn-primary text-xs"
-                >
-                  <Crown className="w-4 h-4" />
-                  <span>Upgrade To Luxury Plan</span>
-                </button>
-              )}
+              <Link href="/plans" className="btn-primary text-xs py-2">
+                <Crown className="w-3.5 h-3.5" />
+                <span>Browse Subscription Plans</span>
+              </Link>
               {subscription && subscription.amount > 0 && (
                 <LoadingButton
                   type="button"
@@ -260,10 +279,98 @@ export default function BillingPlansPage() {
                   onClick={() => handleToggleAutoRenew(!subscription.autoRenew)}
                   className="text-xs"
                 >
-                  {subscription.autoRenew ? 'Pause Auto-Renew' : 'Enable Auto-Renew'}
+                  {subscription.autoRenew ? 'Disable Auto-Renew' : 'Enable Auto-Renew'}
                 </LoadingButton>
               )}
             </div>
+          </div>
+
+          {/* 我的订阅记录列表（带 Auto-Renew 按钮） */}
+          <div className="ledger-card overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display font-bold text-sm text-[#0F172A]">
+                  My Subscription Plan Records
+                </h2>
+                <p className="text-xs text-[#64748B]">
+                  All your active and historical subscription plan records with instant Auto-Renew control.
+                </p>
+              </div>
+            </div>
+            {subscriptions.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#64748B]">
+                No subscription plan records yet. Click &quot;Browse Subscription Plans&quot; to choose a plan.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E5E7EB]">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">No</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Plan Name</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Billing Cycle</th>
+                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Amount</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Payment Card</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Expires At</th>
+                      <th className="px-4 py-3 font-semibold whitespace-nowrap">Status</th>
+                      <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Auto-Renew</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {subscriptions.map((sub, idx) => (
+                      <tr key={sub.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60">
+                        <td className="px-4 py-3 font-mono font-semibold text-[#64748B] tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-[#0F172A] whitespace-nowrap">
+                          {sub.planName}
+                        </td>
+                        <td className="px-4 py-3 capitalize text-[#334155] whitespace-nowrap">
+                          {sub.billingCycle}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold tabular-nums text-[#0F172A] whitespace-nowrap">
+                          {formatCurrency(sub.amount, 'MYR')}
+                        </td>
+                        <td className="px-4 py-3 text-[#475569] whitespace-nowrap">
+                          {sub.cardLast4 ? `${sub.cardBrand || 'Card'} •••• ${sub.cardLast4}` : '—'}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums text-[#475569] whitespace-nowrap">
+                          {formatDate(sub.expiresAt)}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              String(sub.status).toLowerCase() === 'active'
+                                ? 'bg-[#ECFDF5] text-[#047857]'
+                                : 'bg-[#F1F5F9] text-[#475569]'
+                            }`}
+                          >
+                            {sub.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {String(sub.status).toLowerCase() === 'active' && sub.amount > 0 ? (
+                            <LoadingButton
+                              type="button"
+                              variant={sub.autoRenew ? 'primary' : 'secondary'}
+                              loading={togglingRenew}
+                              onClick={() => handleToggleAutoRenew(!sub.autoRenew, sub.id)}
+                              className="py-1 px-2.5 text-[11px]"
+                            >
+                              {sub.autoRenew ? 'Auto-Renew: ON' : 'Auto-Renew: OFF'}
+                            </LoadingButton>
+                          ) : (
+                            <span className="text-[11px] text-[#64748B]">
+                              {sub.autoRenew ? 'ON' : 'OFF'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-start sm:justify-end">
@@ -502,7 +609,7 @@ export default function BillingPlansPage() {
                         onFocus={() => setShowCardBack(true)}
                         onBlur={() => setShowCardBack(false)}
                         onChange={(e) => {
-                          setCvv(e.target.value.replace(/\D/g, '').slice(0, 4));
+                          setCvv(formatCvvInput(e.target.value));
                           setErrors((p) => ({ ...p, cvv: '' }));
                         }}
                         placeholder="123"

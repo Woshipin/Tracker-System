@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   Bot,
   Activity,
+  Crown,
 } from 'lucide-react';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { useAuth } from '@/components/AuthProvider';
@@ -214,7 +215,14 @@ export default function LoginPage() {
 
       {/* 5. 右侧现代化极简登录表单卡片 */}
       <div className="flex-1 flex items-center justify-center p-5 sm:p-8 lg:p-12 relative">
-        <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20">
+        <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20 flex items-center gap-2">
+          <Link
+            href="/plans"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/95 dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] border border-[#E2E8F0] dark:border-[#334155] hover:border-[#94A3B8] transition shadow-2xs"
+          >
+            <Crown className="w-3.5 h-3.5 text-[#D97706] dark:text-[#FBBF24]" />
+            <span>Subscription Plans</span>
+          </Link>
           <PreferenceControls compact />
         </div>
         <div className="w-full max-w-[440px] space-y-6 pt-8 sm:pt-0">
