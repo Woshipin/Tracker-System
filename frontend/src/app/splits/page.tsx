@@ -15,6 +15,7 @@ import { PaginationBar } from '@/components/Pagination';
 import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
+import { FriendMultiSelect, FriendOptionItem } from '@/components/FriendMultiSelect';
 
 const PAYMENT_METHODS = ['cash', 'card', 'duitnow', 'bank_transfer', 'e_wallet', 'other'];
 
@@ -39,6 +40,10 @@ interface SplitRecord {
   original_total_price: number;
   total_tax: number;
   total_price: number;
+  unsplit_original_total_price?: number;
+  unsplit_total_tax?: number;
+  unsplit_total_price?: number;
+  split_divisor?: number;
   payment_method: string;
   status: 'paid' | 'unpaid';
   split_mode: 'full' | 'items';
@@ -71,8 +76,10 @@ export default function SplitsPage() {
   const [endDate, setEndDate] = useState('');
   const [page, setPage] = useState(1);
 
-  // 2. View / Add / Edit / Delete 弹窗状态
+  // 2. View / Add / Edit / Delete 弹窗状态与逾期行发光高亮
   const [viewSplit, setViewSplit] = useState<SplitRecord | null>(null);
+  const [highlightedSplitId, setHighlightedSplitId] = useState<string | null>(null);
+  const rowRefs = React.useRef<Record<string, HTMLTableRowElement | null>>({});
   const [deleteTarget, setDeleteTarget] = useState<SplitRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -84,9 +91,9 @@ export default function SplitsPage() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [myExpenses, setMyExpenses] = useState<any[]>([]);
   const [friendOptions, setFriendOptions] = useState<{ id: string; label: string }[]>([]);
-  const [friendSearchQuery, setFriendSearchQuery] = useState('');
+  const [selectedFriends, setSelectedFriends] = useState<FriendOptionItem[]>([]);
+  const [includeOwnerInSplit, setIncludeOwnerInSplit] = useState(false);
   const [selectedExpId, setSelectedExpId] = useState('');
-  const [selectedFriendKey, setSelectedFriendKey] = useState('');
   const [splitMode, setSplitMode] = useState<'full' | 'items'>('full');
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>({});
   const [addPayMethod, setAddPayMethod] = useState('duitnow');
@@ -189,8 +196,8 @@ export default function SplitsPage() {
   const openAddSplit = async () => {
     setAddErrors({});
     setSelectedExpId('');
-    setSelectedFriendKey('');
-    setFriendSearchQuery('');
+    setSelectedFriends([]);
+    setIncludeOwnerInSplit(false);
     setSplitMode('full');
     setCheckedItemIds({});
     setAddPayMethod('duitnow');
@@ -208,12 +215,25 @@ export default function SplitsPage() {
 
   const pickedExpense = myExpenses.find((e) => e.id === selectedExpId);
 
+  const addUnsplitTotal = (() => {
+    if (!pickedExpense) return 0;
+    if (splitMode === 'full') return Number(pickedExpense.total_price || 0);
+    return Number(
+      (pickedExpense.items_line || [])
+        .filter((it: any) => checkedItemIds[it.id])
+        .reduce((s: number, it: any) => s + Number(it.total_price || 0), 0)
+        .toFixed(2)
+    );
+  })();
+  const addSplitDivisor = Math.max(1, selectedFriends.length + (includeOwnerInSplit ? 1 : 0));
+  const addPerFriendTotal = Number((addUnsplitTotal / addSplitDivisor).toFixed(2));
+
   const handleCreateSplit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creating) return;
     const nextErr: Record<string, string> = {};
     if (!selectedExpId) nextErr.expense = 'Please Select An Expense Record.';
-    if (!selectedFriendKey) nextErr.friend = 'Please Select A Friend.';
+    if (selectedFriends.length === 0) nextErr.friend = 'Please Select At Least One Friend.';
     const pickedIds = Object.entries(checkedItemIds)
       .filter(([, ok]) => ok)
       .map(([id]) => id);
@@ -223,7 +243,14 @@ export default function SplitsPage() {
     setAddErrors(nextErr);
     if (Object.keys(nextErr).length > 0) return;
 
-    const [kind, id] = selectedFriendKey.split(':');
+    const friendsPayload = selectedFriends.map((f) => {
+      const [kind, id] = f.id.split(':');
+      return {
+        friend_user_id: kind === 'user' ? id : null,
+        friend_record_id: kind === 'record' ? id : null,
+      };
+    });
+
     setCreating(true);
     try {
       const res = await withMinDelay(
@@ -231,8 +258,8 @@ export default function SplitsPage() {
           method: 'POST',
           body: {
             expense_id: selectedExpId,
-            friend_user_id: kind === 'user' ? id : null,
-            friend_record_id: kind === 'record' ? id : null,
+            friends: friendsPayload,
+            split_divisor: addSplitDivisor,
             split_mode: splitMode,
             selected_item_ids: splitMode === 'items' ? pickedIds : [],
             payment_method: addPayMethod,
@@ -386,7 +413,15 @@ export default function SplitsPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button type="button" onClick={() => setViewSplit(sp)} className="btn-secondary py-1.5 px-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHighlightedSplitId(sp.id);
+                        rowRefs.current[sp.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        setViewSplit(sp);
+                      }}
+                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                    >
                       <Eye className="w-3.5 h-3.5" />
                       <span>View</span>
                     </button>
@@ -520,7 +555,14 @@ export default function SplitsPage() {
                     {splits.map((sp, idx) => (
                       <tr
                         key={sp.id}
-                        className={sp.is_overdue ? 'bg-[#FEF2F2]/40 hover:bg-[#FEF2F2]/70' : 'hover:bg-[#F8FAFC]'}
+                        ref={(el) => {
+                          rowRefs.current[sp.id] = el;
+                        }}
+                        className={
+                          highlightedSplitId === sp.id
+                            ? 'bg-amber-50/90 dark:bg-amber-500/15 ring-2 ring-inset ring-amber-400 dark:ring-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.35)] dark:shadow-[0_0_22px_rgba(251,191,36,0.3)] transition-all duration-300'
+                            : 'hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60 transition-colors'
+                        }
                       >
                         <td className="px-4 py-3 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
                           {(pagination.page - 1) * pagination.limit + idx + 1}
@@ -549,7 +591,12 @@ export default function SplitsPage() {
                           {formatCurrency(sp.total_tax, sp.currency)}
                         </td>
                         <td className="px-4 py-3 text-right font-bold text-sm tabular-nums text-[#0F172A] whitespace-nowrap">
-                          {formatCurrency(sp.total_price, sp.currency)}
+                          <div>{formatCurrency(sp.total_price, sp.currency)}</div>
+                          {(sp.split_divisor || 1) > 1 && (
+                            <div className="text-[10px] font-normal text-[#64748B]">
+                              1/{sp.split_divisor} of {formatCurrency(sp.unsplit_total_price ?? sp.total_price, sp.currency)}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 tabular-nums text-[#64748B] whitespace-nowrap">
                           {formatTime(sp.time)}
@@ -739,9 +786,17 @@ export default function SplitsPage() {
                 </span>
               </div>
               <div className="flex justify-between text-sm font-bold text-[#0F172A]">
-                <span>Total Price</span>
+                <span>Total Price (Friend Share)</span>
                 <span className="tabular-nums">{formatCurrency(viewSplit.total_price, viewSplit.currency)}</span>
               </div>
+              {(viewSplit.split_divisor || 1) > 1 && (
+                <div className="flex justify-between text-xs text-[#64748B] pt-1">
+                  <span>Original Unsplit Price (÷ {viewSplit.split_divisor})</span>
+                  <span className="tabular-nums font-semibold">
+                    {formatCurrency(viewSplit.unsplit_total_price ?? viewSplit.total_price, viewSplit.currency)}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end">
@@ -836,34 +891,49 @@ export default function SplitsPage() {
           )}
 
           <div>
-            <label className="block font-semibold text-[#334155] mb-1">Select Friend *</label>
-            <input
-              type="text"
-              value={friendSearchQuery}
-              onChange={(e) => {
-                const val = e.target.value;
-                setFriendSearchQuery(val);
-                refreshSplitFriendChoices(val);
-              }}
-              placeholder="Search registered email/username (2+ chars)..."
-              className="ledger-input py-1.5 text-xs mb-1.5"
-            />
-            <select
-              value={selectedFriendKey}
-              onChange={(e) => {
-                setSelectedFriendKey(e.target.value);
+            <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+              Select Friend(s) — Search &amp; Multi-Select *
+            </label>
+            <FriendMultiSelect
+              options={friendOptions}
+              selected={selectedFriends}
+              onChange={(next) => {
+                setSelectedFriends(next);
                 setAddErrors((p) => ({ ...p, friend: '' }));
               }}
-              className={`ledger-input ${addErrors.friend ? 'ledger-input-error' : ''}`}
-            >
-              <option value="">— Select Friend Account Or Friend Record —</option>
-              {friendOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onSearchQueryChange={(val) => refreshSplitFriendChoices(val)}
+              hasError={Boolean(addErrors.friend)}
+            />
             {addErrors.friend && <span className="field-error-text">{addErrors.friend}</span>}
+
+            <label className="mt-2 inline-flex items-center gap-2 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeOwnerInSplit}
+                onChange={(e) => setIncludeOwnerInSplit(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#111827] rounded"
+              />
+              <span>Include me in equal split (÷ {addSplitDivisor})</span>
+            </label>
+
+            {pickedExpense && (
+              <div className="mt-2.5 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-1 text-xs">
+                <div className="flex justify-between text-[#64748B]">
+                  <span>Original Unsplit Total</span>
+                  <span className="tabular-nums font-semibold">
+                    {formatCurrency(addUnsplitTotal, pickedExpense.currency)}
+                  </span>
+                </div>
+                {addSplitDivisor > 1 && (
+                  <div className="flex justify-between font-bold text-[#059669] dark:text-[#34D399]">
+                    <span>Equal Split (÷ {addSplitDivisor}) Per Friend</span>
+                    <span className="tabular-nums">
+                      {formatCurrency(addPerFriendTotal, pickedExpense.currency)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -4,7 +4,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Bell, BellRing, Check, CheckCheck, CheckCircle2, Eye } from 'lucide-react';
+import { AlertTriangle, Bell, BellOff, BellRing, Check, CheckCheck, CheckCircle2, Eye, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel } from '@/lib/format';
@@ -13,6 +13,7 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { FilterBar } from '@/components/FilterBar';
 import { PaginationBar } from '@/components/Pagination';
+import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 
 interface NotificationItem {
@@ -20,6 +21,7 @@ interface NotificationItem {
   type: string;
   title: string;
   message: string;
+  relatedId?: string;
   isRead: boolean;
   createdAt: string;
 }
@@ -50,6 +52,32 @@ export default function NotificationsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [busySplitId, setBusySplitId] = useState<string | null>(null);
+  const [redBorderEnabled, setRedBorderEnabled] = useState(true);
+
+  useEffect(() => {
+    try {
+      setRedBorderEnabled(localStorage.getItem('tracker_notif_red_border') !== '0');
+    } catch {
+      // 忽略异常
+    }
+  }, []);
+
+  const toggleRedNavBorder = () => {
+    const next = !redBorderEnabled;
+    setRedBorderEnabled(next);
+    try {
+      localStorage.setItem('tracker_notif_red_border', next ? '1' : '0');
+    } catch {
+      // 忽略异常
+    }
+    window.dispatchEvent(new Event('tracker:notif-border-toggle'));
+    showSuccess(
+      next ? 'Red Alert Border Enabled' : 'Red Alert Border Disabled',
+      next
+        ? 'Sidebar Notifications border will stay red while alerts are active.'
+        : 'Sidebar Notifications red alert border has been turned off.'
+    );
+  };
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -60,6 +88,12 @@ export default function NotificationsPage() {
   const [page, setPage] = useState(1);
 
   const [viewItem, setViewItem] = useState<NotificationItem | null>(null);
+  const [viewOverdueSplit, setViewOverdueSplit] = useState<OverdueSplitItem | null>(null);
+  const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
+  const notifRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const [selectedReadIds, setSelectedReadIds] = useState<Record<string, boolean>>({});
+  const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -91,6 +125,7 @@ export default function NotificationsPage() {
         setItems(res.notifications || []);
         setOverdueSplits(res.overdue_splits || []);
         setUnreadCount(Number(res.unreadCount || 0));
+        setSelectedReadIds({});
         if (res.pagination) setPagination(res.pagination);
         if (showToast) showSuccess('Notifications Refreshed', 'Latest Notifications Loaded.');
       } catch (err: any) {
@@ -166,6 +201,69 @@ export default function NotificationsPage() {
     }
   };
 
+  // 4b. 点击红框逾期区的 View 按钮：自动定位并高亮发光对应通知卡片（与 Friend Splits & Tags 一致）
+  const handleViewOverdueSplit = (sp: OverdueSplitItem) => {
+    const matched = items.find(
+      (n) =>
+        (n.relatedId && n.relatedId === sp.id) ||
+        (n.message?.toLowerCase().includes(sp.friend_name.toLowerCase()) &&
+          n.message?.toLowerCase().includes(sp.items_name.toLowerCase()))
+    );
+    if (matched) {
+      setHighlightedNotifId(matched.id);
+      const el = notifRefs.current[matched.id];
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setViewItem(matched);
+      return;
+    }
+    setViewOverdueSplit(sp);
+  };
+
+  // 4c. 批量或单条删除已读通知
+  const readItemsOnPage = items.filter((n) => n.isRead);
+  const checkedReadIds = Object.entries(selectedReadIds)
+    .filter(([id, checked]) => checked && items.some((n) => n.id === id && n.isRead))
+    .map(([id]) => id);
+  const allReadSelected = readItemsOnPage.length > 0 && checkedReadIds.length === readItemsOnPage.length;
+
+  const toggleSelectAllRead = () => {
+    if (allReadSelected) {
+      setSelectedReadIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      readItemsOnPage.forEach((n) => {
+        next[n.id] = true;
+      });
+      setSelectedReadIds(next);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (deleteTargetIds.length === 0 || deleting) return;
+    setDeleting(true);
+    try {
+      const res =
+        deleteTargetIds.length === 1
+          ? await withMinDelay(apiRequest(`/notifications/${deleteTargetIds[0]}`, { method: 'DELETE' }), 240)
+          : await withMinDelay(
+              apiRequest('/notifications/bulk-delete', {
+                method: 'POST',
+                body: { ids: deleteTargetIds },
+              }),
+              260
+            );
+      showSuccess('Deleted', res.message || 'Notification(s) deleted.');
+      setDeleteTargetIds([]);
+      setSelectedReadIds({});
+      await loadNotifications(false);
+      await refreshNotificationCount();
+    } catch (err: any) {
+      showError('Delete Failed', err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <AppShell
       title="Notifications"
@@ -175,15 +273,15 @@ export default function NotificationsPage() {
       <div className="space-y-4">
         {/* 5. 顶部红色边框置顶区块：标记朋友超过 1 星期仍未还钱的 Friend Splits & Tags */}
         {overdueSplits.length > 0 && (
-          <div className="rounded-2xl border-2 border-[#EF4444] bg-[#FEF2F2]/80 p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="rounded-2xl border-2 border-[#EF4444] bg-[#FEF2F2]/80 dark:bg-red-950/25 dark:border-red-500/80 p-4 sm:p-5 space-y-3 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[#991B1B]">
+              <div className="flex items-center gap-2 text-[#991B1B] dark:text-red-300">
                 <AlertTriangle className="w-5 h-5 text-[#EF4444] shrink-0" />
                 <div>
                   <h2 className="font-display font-bold text-sm">
                     Overdue Friend Splits &amp; Tags (Unpaid Over 1 Week · {overdueSplits.length})
                   </h2>
-                  <p className="text-[11px] text-[#B91C1C]">
+                  <p className="text-[11px] text-[#B91C1C] dark:text-red-300/80">
                     These Tagged Friend Splits Have Been Unpaid For More Than 7 Days.
                   </p>
                 </div>
@@ -197,13 +295,13 @@ export default function NotificationsPage() {
               {overdueSplits.map((sp) => (
                 <div
                   key={sp.id}
-                  className="bg-white rounded-xl border border-[#FCA5A5] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  className="bg-white dark:bg-[#111827] rounded-xl border border-[#FCA5A5] dark:border-red-500/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                 >
                   <div className="space-y-0.5">
-                    <div className="font-bold text-[#0F172A] text-sm">
+                    <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] text-sm">
                       {formatLabel(sp.friend_name)} — {formatLabel(sp.items_name)}
                     </div>
-                    <div className="text-[#991B1B] font-semibold">
+                    <div className="text-[#991B1B] dark:text-red-400 font-semibold">
                       Unpaid · Overdue {sp.days_overdue} Days · Amount:{' '}
                       {formatCurrency(sp.total_price, sp.currency)}
                     </div>
@@ -213,6 +311,14 @@ export default function NotificationsPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleViewOverdueSplit(sp)}
+                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View</span>
+                    </button>
                     <LoadingButton
                       type="button"
                       variant="secondary"
@@ -280,18 +386,51 @@ export default function NotificationsPage() {
           onRefresh={() => loadNotifications(true)}
           refreshing={refreshing}
           bottomLeftSlot={
-            unreadCount > 0 ? (
-              <LoadingButton
+            <div className="flex flex-wrap items-center gap-2">
+              <button
                 type="button"
-                variant="secondary"
-                loading={markingAll}
-                onClick={markAllRead}
-                className="text-xs py-2"
+                onClick={toggleRedNavBorder}
+                className={
+                  redBorderEnabled
+                    ? 'btn-secondary py-2 text-xs border-[#EF4444] text-[#DC2626] dark:border-red-500/80 dark:text-red-400'
+                    : 'btn-secondary py-2 text-xs'
+                }
               >
-                <CheckCheck className="w-4 h-4" />
-                <span>Mark All Read ({unreadCount})</span>
-              </LoadingButton>
-            ) : null
+                {redBorderEnabled ? <BellRing className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                <span>{redBorderEnabled ? 'Red Alert Border: ON' : 'Red Alert Border: OFF'}</span>
+              </button>
+              {unreadCount > 0 && (
+                <LoadingButton
+                  type="button"
+                  variant="secondary"
+                  loading={markingAll}
+                  onClick={markAllRead}
+                  className="text-xs py-2"
+                >
+                  <CheckCheck className="w-4 h-4" />
+                  <span>Mark All Read ({unreadCount})</span>
+                </LoadingButton>
+              )}
+              {readItemsOnPage.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectAllRead}
+                  className="btn-secondary text-xs py-2"
+                >
+                  <span>{allReadSelected ? 'Unselect Read' : `Select All Read (${readItemsOnPage.length})`}</span>
+                </button>
+              )}
+              {checkedReadIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetIds(checkedReadIds)}
+                  className="btn-secondary text-xs py-2 border-[#FCA5A5] text-[#DC2626] hover:bg-[#FEF2F2] dark:border-red-500/60 dark:text-red-400"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Selected ({checkedReadIds.length})</span>
+                </button>
+              )}
+            </div>
           }
         />
 
@@ -306,63 +445,112 @@ export default function NotificationsPage() {
             </div>
           ) : (
             <>
-              <div className="divide-y divide-[#F1F5F9]">
-                {items.map((n) => (
-                  <div
-                    key={n.id}
-                    className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition ${
-                      n.isRead ? 'bg-white' : 'bg-[#FEF2F2]/35'
-                    }`}
-                  >
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-sm text-[#0F172A] break-words">
-                          {n.title}
-                        </span>
-                        {!n.isRead && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EF4444] text-white">
-                            Unread
-                          </span>
-                        )}
-                        {n.type === 'split_tagged' && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FEF3C7] text-[#B45309]">
-                            Friend Tagged You
-                          </span>
-                        )}
-                        {n.type === 'split_paid' && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#ECFDF5] text-[#065F46]">
-                            Friend Paid
-                          </span>
-                        )}
+              <div className="divide-y divide-[#F1F5F9] dark:divide-[#243045]">
+                {items.map((n) => {
+                  const isHighlighted = highlightedNotifId === n.id;
+                  const isChecked = Boolean(selectedReadIds[n.id]);
+                  return (
+                    <div
+                      key={n.id}
+                      ref={(el) => {
+                        notifRefs.current[n.id] = el;
+                      }}
+                      onClick={() => {
+                        if (isHighlighted) setHighlightedNotifId(null);
+                      }}
+                      className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
+                        isHighlighted
+                          ? 'bg-amber-50/80 dark:bg-amber-950/35 ring-2 ring-inset ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.35)]'
+                          : n.isRead
+                          ? 'bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60'
+                          : 'bg-[#FEF2F2]/35 dark:bg-red-950/20 hover:bg-[#FEF2F2]/60 dark:hover:bg-red-950/35'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          disabled={!n.isRead}
+                          checked={isChecked}
+                          onChange={(e) =>
+                            setSelectedReadIds((prev) => ({ ...prev, [n.id]: e.target.checked }))
+                          }
+                          title={
+                            n.isRead
+                              ? 'Select read notification for delete'
+                              : 'Unread notifications cannot be deleted'
+                          }
+                          className={`mt-1 w-4 h-4 accent-[#111827] shrink-0 ${
+                            !n.isRead ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                        />
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-sm text-[#0F172A] break-words">
+                              {n.title}
+                            </span>
+                            {!n.isRead && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EF4444] text-white">
+                                Unread
+                              </span>
+                            )}
+                            {n.type === 'split_tagged' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FEF3C7] text-[#B45309]">
+                                Friend Tagged You
+                              </span>
+                            )}
+                            {n.type === 'split_paid' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#ECFDF5] text-[#065F46]">
+                                Friend Paid
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#475569] leading-relaxed break-words">{n.message}</p>
+                          <div className="text-[11px] text-[#94A3B8] tabular-nums">
+                            {formatDateTime(n.createdAt)}
+                          </div>
+                        </div>
                       </div>
-                      <p className="text-xs text-[#475569] leading-relaxed break-words">{n.message}</p>
-                      <div className="text-[11px] text-[#94A3B8] tabular-nums">
-                        {formatDateTime(n.createdAt)}
-                      </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setViewItem(n)}
-                        className="btn-secondary py-1.5 px-2.5 text-xs"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>View</span>
-                      </button>
-                      {!n.isRead && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => markOneRead(n.id)}
-                          className="btn-primary py-1.5 px-2.5 text-xs"
+                          onClick={() => setViewItem(n)}
+                          className="btn-secondary py-1.5 px-2.5 text-xs"
                         >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Read</span>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View</span>
                         </button>
-                      )}
+                        {!n.isRead && (
+                          <button
+                            type="button"
+                            onClick={() => markOneRead(n.id)}
+                            className="btn-primary py-1.5 px-2.5 text-xs"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Read</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!n.isRead}
+                          onClick={() => setDeleteTargetIds([n.id])}
+                          title={
+                            n.isRead
+                              ? 'Delete Read Notification'
+                              : 'Read this notification first before deleting'
+                          }
+                          className={`btn-secondary py-1.5 px-2 text-xs ${
+                            n.isRead
+                              ? 'text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2] dark:text-red-400'
+                              : 'opacity-40 cursor-not-allowed'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <PaginationBar
                 page={pagination.page}
@@ -415,6 +603,61 @@ export default function NotificationsPage() {
           </div>
         )}
       </Modal>
+
+      {/* 逾期分账详情兜底弹窗（当对应通知不在当前分页时显示） */}
+      <Modal
+        open={Boolean(viewOverdueSplit)}
+        onClose={() => setViewOverdueSplit(null)}
+        title="Overdue Friend Split Details"
+        maxWidthClass="max-w-md"
+      >
+        {viewOverdueSplit && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-2">
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Friend</span>
+                <span className="font-bold">{formatLabel(viewOverdueSplit.friend_name)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Items Name</span>
+                <span className="font-semibold">{formatLabel(viewOverdueSplit.items_name)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Amount</span>
+                <span className="font-bold text-[#DC2626] tabular-nums">
+                  {formatCurrency(viewOverdueSplit.total_price, viewOverdueSplit.currency)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Overdue</span>
+                <span className="font-bold text-[#DC2626]">{viewOverdueSplit.days_overdue} Days</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Payment Date</span>
+                <span>{formatDate(viewOverdueSplit.payment_date)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Method</span>
+                <span>{formatLabel(viewOverdueSplit.payment_method)}</span>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setViewOverdueSplit(null)} className="btn-secondary text-xs py-2 px-4">
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDeleteModal
+        open={deleteTargetIds.length > 0}
+        onClose={() => setDeleteTargetIds([])}
+        onConfirm={handleConfirmDelete}
+        loading={deleting}
+        title={deleteTargetIds.length > 1 ? 'Delete Read Notifications' : 'Delete Read Notification'}
+        message={`Permanently delete ${deleteTargetIds.length} read notification(s)? Unread notifications are protected and cannot be deleted.`}
+      />
     </AppShell>
   );
 }

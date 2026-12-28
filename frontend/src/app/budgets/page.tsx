@@ -1,5 +1,5 @@
 /**
- * 文件说明：月度分类预算与消费超速预警页面（支持设置每月分类限额、线性消费速率预测、月底预计超支警告与 CRUD 居中弹窗）
+ * 文件说明：预算限额与超支预警页面（支持 Daily 日 / Monthly 月 / Yearly 年限额、绿黄红三色进度条与边框、自动通知及双主题适配）
  */
 'use client';
 
@@ -24,7 +24,7 @@ import { LoadingButton } from '@/components/LoadingButton';
 import { Modal } from '@/components/Modal';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 
-const BUDGET_CATEGORIES = [
+const DEFAULT_CATEGORIES = [
   'all',
   'dining',
   'groceries',
@@ -38,9 +38,14 @@ const BUDGET_CATEGORIES = [
   'other',
 ];
 
+const YEARS = ['2028', '2027', '2026', '2025', '2024'];
+
+type PeriodType = 'daily' | 'monthly' | 'yearly';
+
 interface BudgetItem {
   id: string;
   category: string;
+  period_type: PeriodType;
   budget_month: string;
   monthly_limit: number;
   alert_threshold_pct: number;
@@ -55,20 +60,27 @@ interface BudgetItem {
   days_in_month: number;
   days_elapsed: number;
   days_remaining: number;
-  pace_status: 'on_track' | 'pace_warning' | 'exceeded';
+  pace_status: 'on_track' | 'approaching' | 'pace_warning' | 'exceeded';
 }
 
-function getCurrentMonth() {
+function getDefaultPeriodValue(periodType: PeriodType) {
   const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  if (periodType === 'daily') return `${y}-${m}-${d}`;
+  if (periodType === 'yearly') return String(y);
+  return `${y}-${m}`;
 }
 
 export default function BudgetsPage() {
   const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
-  // 1. 页面状态与月度筛选
-  const [month, setMonth] = useState(getCurrentMonth());
+  // 1. 筛选与字典状态
+  const [periodFilter, setPeriodFilter] = useState<'all' | PeriodType>('all');
+  const [periodValue, setPeriodValue] = useState<string>('');
+  const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [summary, setSummary] = useState({
     total_budget: 0,
@@ -87,7 +99,8 @@ export default function BudgetsPage() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
     category: 'dining',
-    budget_month: getCurrentMonth(),
+    period_type: 'monthly' as PeriodType,
+    budget_month: getDefaultPeriodValue('monthly'),
     monthly_limit: '',
     alert_threshold_pct: '80',
     notes: '',
@@ -95,7 +108,19 @@ export default function BudgetsPage() {
   const [deleteTarget, setDeleteTarget] = useState<BudgetItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // 3. 加载实时预算与消费预测数据
+  // 3. 加载数据库 Expense Categories
+  useEffect(() => {
+    if (!canAccessPage('budgets')) return;
+    apiRequest<any>('/master/categories?module=expense')
+      .then((res) => {
+        if (res.items?.length) {
+          setCategories(['all', ...res.items.map((c: any) => String(c.name))]);
+        }
+      })
+      .catch(() => {});
+  }, [canAccessPage]);
+
+  // 4. 加载实时预算与消费预测数据
   const loadBudgets = useCallback(
     async (showToast = false) => {
       if (!canAccessPage('budgets')) {
@@ -104,10 +129,16 @@ export default function BudgetsPage() {
       }
       if (showToast) setRefreshing(true);
       try {
-        const res = await apiRequest<any>(`/budgets?month=${encodeURIComponent(month)}`);
+        const qs = new URLSearchParams();
+        if (periodFilter !== 'all') {
+          qs.set('period_type', periodFilter);
+          if (periodValue) qs.set('month', periodValue);
+        }
+        const res = await apiRequest<any>(`/budgets?${qs.toString()}`);
         setBudgets(res.budgets || []);
         if (res.summary) setSummary(res.summary);
-        if (showToast) showSuccess('Budgets Refreshed', 'Live Monthly Budget Progress Synced.');
+        await refreshNotificationCount();
+        if (showToast) showSuccess('Budgets Refreshed', 'Live Budget Progress & Alerts Synced.');
       } catch (err: any) {
         showError('Failed To Load Budgets', err.message);
       } finally {
@@ -115,20 +146,22 @@ export default function BudgetsPage() {
         setRefreshing(false);
       }
     },
-    [month, canAccessPage, showError, showSuccess]
+    [periodFilter, periodValue, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {
     loadBudgets(false);
   }, [loadBudgets]);
 
-  // 4. 打开新增或编辑弹窗
+  // 5. 打开新增或编辑弹窗
   const openAdd = () => {
+    const pType: PeriodType = periodFilter === 'all' ? 'monthly' : periodFilter;
     setEditingId(null);
     setFormErrors({});
     setForm({
-      category: 'dining',
-      budget_month: month,
+      category: categories.includes('dining') ? 'dining' : categories[0] || 'all',
+      period_type: pType,
+      budget_month: periodValue || getDefaultPeriodValue(pType),
       monthly_limit: '',
       alert_threshold_pct: '80',
       notes: '',
@@ -141,6 +174,7 @@ export default function BudgetsPage() {
     setFormErrors({});
     setForm({
       category: b.category,
+      period_type: b.period_type || 'monthly',
       budget_month: b.budget_month,
       monthly_limit: String(b.monthly_limit),
       alert_threshold_pct: String(b.alert_threshold_pct),
@@ -149,14 +183,15 @@ export default function BudgetsPage() {
     setModalOpen(true);
   };
 
-  // 5. 校验并保存预算
+  // 6. 校验并保存预算
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     const errs: Record<string, string> = {};
     if (!form.category) errs.category = 'Category Is Required.';
+    if (!form.budget_month) errs.budget_month = 'Period Is Required.';
     if (!form.monthly_limit || Number(form.monthly_limit) <= 0) {
-      errs.monthly_limit = 'Monthly Limit Must Be Greater Than 0.';
+      errs.monthly_limit = 'Budget Limit Must Be Greater Than 0.';
     }
     const pct = Number(form.alert_threshold_pct);
     if (!Number.isFinite(pct) || pct < 10 || pct > 100) {
@@ -169,7 +204,8 @@ export default function BudgetsPage() {
     try {
       const payload = {
         category: form.category,
-        budget_month: form.budget_month || month,
+        period_type: form.period_type,
+        budget_month: form.budget_month,
         monthly_limit: Number(form.monthly_limit),
         alert_threshold_pct: pct,
         notes: form.notes.trim(),
@@ -191,7 +227,7 @@ export default function BudgetsPage() {
     }
   };
 
-  // 6. 删除预算
+  // 7. 删除预算
   const handleDelete = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
@@ -211,20 +247,59 @@ export default function BudgetsPage() {
   return (
     <AppShell
       title="Budgets & Alerts"
-      subtitle="Monthly Category Spending Caps With Live Predictive Pace Warnings"
+      subtitle="Daily, Monthly & Yearly Spending Limits With Live Green / Yellow / Red Progress & Automatic Alerts"
       requiredPageKey="budgets"
     >
       <div className="space-y-5">
-        {/* 顶部工具栏与月份选择 */}
+        {/* 顶部工具栏与周期筛选 */}
         <div className="ledger-card p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <label className="text-xs font-semibold text-[#334155]">Budget Month:</label>
-            <input
-              type="month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value || getCurrentMonth())}
-              className="ledger-input py-1.5 text-xs w-44"
-            />
+            <label className="text-xs font-semibold text-[#334155]">Period:</label>
+            <select
+              value={periodFilter}
+              onChange={(e) => {
+                const next = e.target.value as 'all' | PeriodType;
+                setPeriodFilter(next);
+                setPeriodValue(next === 'all' ? '' : getDefaultPeriodValue(next));
+              }}
+              className="ledger-input py-1.5 text-xs w-36"
+            >
+              <option value="all">All Periods</option>
+              <option value="daily">Daily</option>
+              <option value="monthly">Monthly</option>
+              <option value="yearly">Yearly</option>
+            </select>
+
+            {periodFilter === 'daily' && (
+              <input
+                type="date"
+                value={periodValue}
+                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('daily'))}
+                className="ledger-input py-1.5 text-xs w-40"
+              />
+            )}
+            {periodFilter === 'monthly' && (
+              <input
+                type="month"
+                value={periodValue}
+                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('monthly'))}
+                className="ledger-input py-1.5 text-xs w-44"
+              />
+            )}
+            {periodFilter === 'yearly' && (
+              <select
+                value={periodValue}
+                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('yearly'))}
+                className="ledger-input py-1.5 text-xs w-32"
+              >
+                {YEARS.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               type="button"
               onClick={() => loadBudgets(true)}
@@ -238,7 +313,7 @@ export default function BudgetsPage() {
 
           <button type="button" onClick={openAdd} className="btn-primary py-2 px-4 text-xs">
             <Plus className="w-4 h-4" />
-            <span>Set Monthly Budget</span>
+            <span>Set Budget Limit</span>
           </button>
         </div>
 
@@ -246,17 +321,17 @@ export default function BudgetsPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Total Monthly Budget
+              Total Planned Limit
             </div>
             <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
               {formatCurrency(summary.total_budget, 'MYR')}
             </div>
-            <div className="text-xs text-[#64748B]">{budgets.length} Active Category Caps</div>
+            <div className="text-xs text-[#64748B]">{budgets.length} Active Limit(s)</div>
           </div>
 
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Spent So Far ({month})
+              Spent So Far
             </div>
             <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
               {formatCurrency(summary.total_spent, 'MYR')}
@@ -280,7 +355,7 @@ export default function BudgetsPage() {
 
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Predictive Pace Alerts
+              Red Alert Budgets
             </div>
             <div
               className={`font-display font-bold text-2xl tabular-nums ${
@@ -290,82 +365,92 @@ export default function BudgetsPage() {
               {summary.alerts_count}
             </div>
             <div className="text-xs text-[#64748B]">
-              {summary.alerts_count > 0 ? 'Categories Projected To Overshoot' : 'All Categories On Track'}
+              {summary.alerts_count > 0 ? 'At Or Exceeding Limit' : 'All Limits Healthy'}
             </div>
           </div>
         </div>
 
-        {/* 分类预算卡片网格 */}
+        {/* 分类预算卡片网格（青/绿 <50%，黄 50%~threshold，红 >=threshold 或超支） */}
         {loading ? (
           <div className="ledger-card p-12 text-center text-sm text-[#64748B]">
-            Loading Monthly Budgets &amp; Pace Forecast...
+            Loading Budgets &amp; Live Alerts...
           </div>
         ) : budgets.length === 0 ? (
           <div className="ledger-card p-12 text-center space-y-3">
             <Target className="w-10 h-10 text-[#94A3B8] mx-auto" />
             <h3 className="font-display font-bold text-base text-[#0F172A]">
-              No Category Budgets Set For {month}
+              No Budget Limits Configured
             </h3>
             <p className="text-xs text-[#64748B] max-w-md mx-auto">
-              Create your first monthly spending limit (e.g. Dining RM 800, Groceries RM 600) to activate live burn-rate forecasting and automatic overspend alerts.
+              Set Daily, Monthly, or Yearly spending limits (e.g. Dining RM 800/month or RM 50/day). Cards turn Green, Yellow, or Red automatically and notify you when limits are reached.
             </p>
             <button type="button" onClick={openAdd} className="btn-primary text-xs py-2 px-4">
               <Plus className="w-4 h-4" />
-              <span>Set First Budget</span>
+              <span>Set First Budget Limit</span>
             </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {budgets.map((b) => {
               const barPct = Math.min(100, b.used_pct);
-              const isExceeded = b.pace_status === 'exceeded';
-              const isWarning = b.pace_status === 'pace_warning';
-              const barColor = isExceeded
+              const isRed = b.pace_status === 'exceeded' || b.pace_status === 'pace_warning';
+              const isYellow = b.pace_status === 'approaching';
+
+              const barColor = isRed
                 ? 'bg-[#EF4444]'
-                : isWarning
+                : isYellow
                 ? 'bg-[#F59E0B]'
                 : 'bg-[#10B981]';
-              const borderClass = isExceeded
-                ? 'border-[#F87171]'
-                : isWarning
-                ? 'border-[#FBBF24]'
-                : '';
+
+              const borderStyle = isRed
+                ? '!border-2 !border-[#EF4444] dark:!border-[#F87171]'
+                : isYellow
+                ? '!border-2 !border-[#F59E0B] dark:!border-[#FBBF24]'
+                : '!border-2 !border-[#10B981] dark:!border-[#34D399]';
+
+              const periodLabel =
+                b.period_type === 'daily' ? 'Daily' : b.period_type === 'yearly' ? 'Yearly' : 'Monthly';
 
               return (
-                <div key={b.id} className={`ledger-card p-5 space-y-4 ${borderClass}`}>
+                <div key={b.id} className={`ledger-card p-5 space-y-4 ${borderStyle}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-display font-bold text-base text-[#0F172A]">
                           {b.category === 'all' ? 'All Categories Total' : formatLabel(b.category)}
                         </h3>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F1F5F9] dark:bg-[#1E293B] text-[#334155] dark:text-[#CBD5E1]">
+                          {periodLabel} · {b.budget_month}
+                        </span>
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            isExceeded
+                            isRed
                               ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
-                              : isWarning
+                              : isYellow
                               ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
                               : 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
                           }`}
                         >
-                          {isExceeded ? (
+                          {b.pace_status === 'exceeded' ? (
                             <Flame className="w-3 h-3" />
-                          ) : isWarning ? (
+                          ) : isRed || isYellow ? (
                             <AlertTriangle className="w-3 h-3" />
                           ) : (
                             <CheckCircle2 className="w-3 h-3" />
                           )}
                           <span>
-                            {isExceeded
-                              ? 'Budget Exceeded'
-                              : isWarning
-                              ? 'Pace Warning'
-                              : 'On Track'}
+                            {b.pace_status === 'exceeded'
+                              ? 'Limit Exceeded'
+                              : isRed
+                              ? 'Near Limit'
+                              : isYellow
+                              ? 'Midway'
+                              : 'Safe'}
                           </span>
                         </span>
                       </div>
                       <p className="text-[11px] text-[#64748B] mt-0.5">
-                        Alert Threshold: {b.alert_threshold_pct}% · {b.days_remaining} day(s) left
+                        Alert At: {b.alert_threshold_pct}% · {b.days_remaining} day(s) left
                       </p>
                     </div>
 
@@ -389,7 +474,7 @@ export default function BudgetsPage() {
                     </div>
                   </div>
 
-                  {/* 进度条 */}
+                  {/* 三色进度条 */}
                   <div className="space-y-1.5">
                     <div className="flex items-baseline justify-between text-xs tabular-nums">
                       <span className="font-bold text-[#0F172A]">
@@ -399,7 +484,7 @@ export default function BudgetsPage() {
                         / {formatCurrency(b.monthly_limit, 'MYR')} ({b.used_pct}%)
                       </span>
                     </div>
-                    <div className="w-full h-2.5 rounded-full bg-[#E2E8F0] overflow-hidden">
+                    <div className="w-full h-2.5 rounded-full bg-[#E2E8F0] dark:bg-[#1E293B] overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${barColor}`}
                         style={{ width: `${barPct}%` }}
@@ -412,7 +497,7 @@ export default function BudgetsPage() {
                     <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
                       <div className="text-[10px] text-[#64748B] flex items-center gap-1">
                         <TrendingUp className="w-3 h-3" />
-                        <span>Projected Month-End</span>
+                        <span>Projected Period End</span>
                       </div>
                       <div className="font-bold text-[#0F172A] tabular-nums mt-0.5">
                         {formatCurrency(b.projected_total, 'MYR')}
@@ -426,10 +511,10 @@ export default function BudgetsPage() {
                     </div>
                   </div>
 
-                  {b.projected_overshoot > 0 && (
+                  {b.spent_amount > b.monthly_limit && (
                     <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B]">
-                      At RM {b.daily_burn_rate.toFixed(2)}/day, you may exceed this budget by{' '}
-                      <strong>{formatCurrency(b.projected_overshoot, 'MYR')}</strong> before month-end.
+                      Exceeded {periodLabel.toLowerCase()} limit by{' '}
+                      <strong>{formatCurrency(b.spent_amount - b.monthly_limit, 'MYR')}</strong>! Notification alert sent.
                     </div>
                   )}
 
@@ -445,7 +530,7 @@ export default function BudgetsPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit Monthly Category Budget' : 'Set Monthly Category Budget'}
+        title={editingId ? 'Edit Budget Limit' : 'Set Budget Limit'}
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleSave} noValidate className="space-y-4">
@@ -457,7 +542,7 @@ export default function BudgetsPage() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className={`ledger-input text-xs ${formErrors.category ? 'ledger-input-error' : ''}`}
               >
-                {BUDGET_CATEGORIES.map((c) => (
+                {categories.map((c) => (
                   <option key={c} value={c}>
                     {c === 'all' ? 'All Categories Total' : formatLabel(c)}
                   </option>
@@ -467,18 +552,68 @@ export default function BudgetsPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#334155] mb-1">Budget Month *</label>
-              <input
-                type="month"
-                value={form.budget_month}
-                onChange={(e) => setForm({ ...form, budget_month: e.target.value })}
+              <label className="block text-xs font-semibold text-[#334155] mb-1">Period Type *</label>
+              <select
+                value={form.period_type}
+                onChange={(e) => {
+                  const nextType = e.target.value as PeriodType;
+                  setForm({
+                    ...form,
+                    period_type: nextType,
+                    budget_month: getDefaultPeriodValue(nextType),
+                  });
+                }}
                 className="ledger-input text-xs"
-              />
+              >
+                <option value="daily">Daily</option>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+              </select>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-[#334155] mb-1">
-                Monthly Limit (MYR) *
+                {form.period_type === 'daily'
+                  ? 'Target Date *'
+                  : form.period_type === 'yearly'
+                  ? 'Target Year *'
+                  : 'Target Month *'}
+              </label>
+              {form.period_type === 'daily' ? (
+                <input
+                  type="date"
+                  value={form.budget_month}
+                  onChange={(e) => setForm({ ...form, budget_month: e.target.value })}
+                  className={`ledger-input text-xs ${formErrors.budget_month ? 'ledger-input-error' : ''}`}
+                />
+              ) : form.period_type === 'yearly' ? (
+                <select
+                  value={form.budget_month}
+                  onChange={(e) => setForm({ ...form, budget_month: e.target.value })}
+                  className={`ledger-input text-xs ${formErrors.budget_month ? 'ledger-input-error' : ''}`}
+                >
+                  {YEARS.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="month"
+                  value={form.budget_month}
+                  onChange={(e) => setForm({ ...form, budget_month: e.target.value })}
+                  className={`ledger-input text-xs ${formErrors.budget_month ? 'ledger-input-error' : ''}`}
+                />
+              )}
+              {formErrors.budget_month && (
+                <span className="field-error-text">{formErrors.budget_month}</span>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">
+                Limit Amount (MYR) *
               </label>
               <input
                 type="number"
@@ -499,7 +634,7 @@ export default function BudgetsPage() {
 
             <div>
               <label className="block text-xs font-semibold text-[#334155] mb-1">
-                Alert Threshold (%) *
+                Red Alert Threshold (%) *
               </label>
               <input
                 type="number"
@@ -518,17 +653,17 @@ export default function BudgetsPage() {
                 <span className="field-error-text">{formErrors.alert_threshold_pct}</span>
               )}
             </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#334155] mb-1">Notes</label>
-            <input
-              type="text"
-              value={form.notes}
-              onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="Optional spending goal note..."
-              className="ledger-input text-xs"
-            />
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] mb-1">Notes</label>
+              <input
+                type="text"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="Optional spending goal note..."
+                className="ledger-input text-xs"
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5E7EB]">
@@ -547,8 +682,8 @@ export default function BudgetsPage() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleDelete}
         loading={deleting}
-        title="Delete Monthly Budget"
-        message={`Are you sure you want to delete the ${formatLabel(deleteTarget?.category)} budget for ${deleteTarget?.budget_month}?`}
+        title="Delete Budget Limit"
+        message={`Are you sure you want to delete the ${formatLabel(deleteTarget?.category)} (${deleteTarget?.period_type}) budget for ${deleteTarget?.budget_month}?`}
       />
     </AppShell>
   );

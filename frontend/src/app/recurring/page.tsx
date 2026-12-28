@@ -15,6 +15,7 @@ import {
   Sparkles,
   CalendarClock,
   Zap,
+  Eye,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
@@ -25,8 +26,25 @@ import { LoadingButton } from '@/components/LoadingButton';
 import { Modal } from '@/components/Modal';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 
-const CURRENCIES = ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD', 'IDR'];
-const PAYMENT_METHODS = ['duitnow', 'card', 'bank_transfer', 'e_wallet', 'cash', 'other'];
+// 判断周期规则在当前周期（日/月/年）是否已经执行过
+function hasRunInCurrentPeriodClient(rule: any): boolean {
+  if (!rule?.last_run_date) return false;
+  const last = String(rule.last_run_date).slice(0, 10);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const freq = String(rule.frequency || 'monthly').toLowerCase();
+  if (freq === 'daily') return last === today;
+  if (freq === 'monthly') return last.slice(0, 7) === today.slice(0, 7);
+  if (freq === 'yearly') return last.slice(0, 4) === today.slice(0, 4);
+  if (freq === 'weekly') {
+    const diffDays = (new Date(`${today}T00:00:00Z`).getTime() - new Date(`${last}T00:00:00Z`).getTime()) / 86400000;
+    return diffDays >= 0 && diffDays < 7;
+  }
+  return false;
+}
+
+const DEFAULT_CURRENCIES = ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'JPY', 'CNY', 'THB', 'AUD', 'IDR'];
+const DEFAULT_PAYMENT_METHODS = ['duitnow', 'card', 'bank_transfer', 'e_wallet', 'cash', 'other'];
 
 export default function RecurringBillsPage() {
   const { canAccessPage, refreshNotificationCount } = useAuth();
@@ -34,14 +52,27 @@ export default function RecurringBillsPage() {
 
   const [rules, setRules] = useState<any[]>([]);
   const [detected, setDetected] = useState<any[]>([]);
+  const [expenseCategories, setExpenseCategories] = useState<string[]>(['utilities', 'dining', 'groceries', 'transport', 'other']);
+  const [incomeCategories, setIncomeCategories] = useState<string[]>(['salary', 'sales', 'freelance', 'rental', 'other']);
+  const [paymentMethods, setPaymentMethods] = useState<string[]>(DEFAULT_PAYMENT_METHODS);
+  const [currencies, setCurrencies] = useState<string[]>(DEFAULT_CURRENCIES);
+  const [lhdnTags, setLhdnTags] = useState<Array<{ tag_key: string; label: string }>>([]);
   const [summary, setSummary] = useState({
     active_rules: 0,
     monthly_committed_expense: 0,
     monthly_recurring_income: 0,
     detected_count: 0,
+    daily_count: 0,
+    monthly_count: 0,
+    yearly_count: 0,
+    daily_total: 0,
+    monthly_total: 0,
+    yearly_total: 0,
   });
   const [entryFilter, setEntryFilter] = useState('all');
+  const [frequencyFilter, setFrequencyFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [viewRule, setViewRule] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [runningDue, setRunningDue] = useState(false);
@@ -58,6 +89,7 @@ export default function RecurringBillsPage() {
     amount: '',
     currency: 'MYR',
     payment_method: 'duitnow',
+    tax_relief_category: 'none',
     frequency: 'monthly',
     next_run_date: new Date().toISOString().slice(0, 10),
     auto_create: true,
@@ -77,6 +109,7 @@ export default function RecurringBillsPage() {
       try {
         const qs = new URLSearchParams();
         if (entryFilter !== 'all') qs.set('entry_type', entryFilter);
+        if (frequencyFilter !== 'all') qs.set('frequency', frequencyFilter);
         if (statusFilter !== 'all') qs.set('status', statusFilter);
         const res = await apiRequest<any>(`/recurring?${qs.toString()}`);
         setRules(res.rules || []);
@@ -90,12 +123,29 @@ export default function RecurringBillsPage() {
         setRefreshing(false);
       }
     },
-    [entryFilter, statusFilter, canAccessPage, showError, showSuccess]
+    [entryFilter, frequencyFilter, statusFilter, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {
     loadRules(false);
   }, [loadRules]);
+
+  useEffect(() => {
+    if (!canAccessPage('recurring')) return;
+    Promise.all([
+      apiRequest<any>('/master/categories?module=expense').catch(() => ({ items: [] })),
+      apiRequest<any>('/master/categories?module=income').catch(() => ({ items: [] })),
+      apiRequest<any>('/master/payment-methods').catch(() => ({ items: [] })),
+      apiRequest<any>('/master/currencies').catch(() => ({ items: [] })),
+      apiRequest<any>('/master/lhdn-tags').catch(() => ({ items: [] })),
+    ]).then(([expCatRes, incCatRes, pmRes, curRes, tagRes]) => {
+      if (expCatRes.items?.length) setExpenseCategories(expCatRes.items.map((x: any) => x.name));
+      if (incCatRes.items?.length) setIncomeCategories(incCatRes.items.map((x: any) => x.name));
+      if (pmRes.items?.length) setPaymentMethods(pmRes.items.map((x: any) => x.name));
+      if (curRes.items?.length) setCurrencies(curRes.items.map((x: any) => x.code));
+      if (tagRes.items?.length) setLhdnTags(tagRes.items);
+    });
+  }, [canAccessPage]);
 
   const openAdd = (prefill?: any) => {
     setEditingId(null);
@@ -103,10 +153,11 @@ export default function RecurringBillsPage() {
     setForm({
       rule_name: prefill?.rule_name || '',
       entry_type: prefill?.entry_type || 'expense',
-      category: prefill?.category || 'utilities',
+      category: prefill?.category || expenseCategories[0] || 'utilities',
       amount: prefill?.estimated_amount ? String(prefill.estimated_amount) : '',
-      currency: prefill?.currency || 'MYR',
-      payment_method: prefill?.payment_method || 'card',
+      currency: prefill?.currency || currencies[0] || 'MYR',
+      payment_method: prefill?.payment_method || paymentMethods[0] || 'duitnow',
+      tax_relief_category: prefill?.tax_relief_category || 'none',
       frequency: prefill?.suggested_frequency || 'monthly',
       next_run_date: prefill?.suggested_next_date || new Date().toISOString().slice(0, 10),
       auto_create: true,
@@ -126,6 +177,7 @@ export default function RecurringBillsPage() {
       amount: String(r.amount),
       currency: r.currency || 'MYR',
       payment_method: r.payment_method || 'duitnow',
+      tax_relief_category: r.tax_relief_category || 'none',
       frequency: r.frequency || 'monthly',
       next_run_date: r.next_run_date,
       auto_create: Boolean(r.auto_create),
@@ -265,6 +317,54 @@ export default function RecurringBillsPage() {
           </div>
         </div>
 
+        {/* 年 / 月 / 日 周期分布统计卡片 */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="ledger-card p-4 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] font-semibold uppercase text-[#64748B]">Daily Rules (日)</div>
+              <div className="font-display font-bold text-xl text-[#0F172A] mt-0.5 tabular-nums">
+                {summary.daily_count} Active
+              </div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-[10px] text-[#64748B] uppercase">Per Day Total</div>
+              <div className="font-bold text-sm text-[#0F172A]">
+                {formatCurrency(summary.daily_total, 'MYR')}
+              </div>
+            </div>
+          </div>
+
+          <div className="ledger-card p-4 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] font-semibold uppercase text-[#64748B]">Monthly Rules (月)</div>
+              <div className="font-display font-bold text-xl text-[#0F172A] mt-0.5 tabular-nums">
+                {summary.monthly_count} Active
+              </div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-[10px] text-[#64748B] uppercase">Per Month Total</div>
+              <div className="font-bold text-sm text-[#0F172A]">
+                {formatCurrency(summary.monthly_total, 'MYR')}
+              </div>
+            </div>
+          </div>
+
+          <div className="ledger-card p-4 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] font-semibold uppercase text-[#64748B]">Yearly Rules (年)</div>
+              <div className="font-display font-bold text-xl text-[#0F172A] mt-0.5 tabular-nums">
+                {summary.yearly_count} Active
+              </div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-[10px] text-[#64748B] uppercase">Per Year Total</div>
+              <div className="font-bold text-sm text-[#0F172A]">
+                {formatCurrency(summary.yearly_total, 'MYR')}
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* 智能识别到的重复订阅建议区 */}
         {detected.length > 0 && (
           <div className="ledger-card p-5 space-y-3 border-[#93C5FD]">
@@ -322,6 +422,17 @@ export default function RecurringBillsPage() {
               <option value="all">Type: All</option>
               <option value="expense">Expense Bills</option>
               <option value="income">Fixed Income</option>
+            </select>
+            <select
+              value={frequencyFilter}
+              onChange={(e) => setFrequencyFilter(e.target.value)}
+              className="ledger-input py-1.5 text-xs w-44"
+            >
+              <option value="all">Frequency: All</option>
+              <option value="daily">Daily (日)</option>
+              <option value="monthly">Monthly (月)</option>
+              <option value="yearly">Yearly (年)</option>
+              <option value="weekly">Weekly</option>
             </select>
             <select
               value={statusFilter}
@@ -394,7 +505,7 @@ export default function RecurringBillsPage() {
                 </thead>
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {rules.map((r, idx) => (
-                    <tr key={r.id} className="hover:bg-[#F8FAFC]/80">
+                    <tr key={r.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60 transition-colors">
                       <td className="py-3 px-4 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
                         {idx + 1}
                       </td>
@@ -436,15 +547,47 @@ export default function RecurringBillsPage() {
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {(() => {
+                            const isPaused = r.status === 'paused';
+                            const ranThisPeriod = Boolean(r.already_ran_this_period || hasRunInCurrentPeriodClient(r));
+                            const runDisabled = busyRuleId === r.id || isPaused || ranThisPeriod;
+                            const runLabel = isPaused
+                              ? 'Paused'
+                              : ranThisPeriod
+                              ? r.frequency === 'daily'
+                                ? 'Ran Today'
+                                : r.frequency === 'yearly'
+                                ? 'Ran This Year'
+                                : 'Ran This Month'
+                              : 'Run Now';
+                            return (
+                              <button
+                                type="button"
+                                disabled={runDisabled}
+                                onClick={() => handleRunNow(r.id)}
+                                className={`btn-primary py-1 px-2.5 text-[11px] ${
+                                  runDisabled ? 'opacity-45 cursor-not-allowed' : ''
+                                }`}
+                                title={
+                                  isPaused
+                                    ? 'Paused rule cannot be executed'
+                                    : ranThisPeriod
+                                    ? `Already executed for this ${r.frequency} period`
+                                    : 'Log This Entry Now'
+                                }
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>{runLabel}</span>
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
-                            disabled={busyRuleId === r.id}
-                            onClick={() => handleRunNow(r.id)}
-                            className="btn-primary py-1 px-2.5 text-[11px]"
-                            title="Log This Entry Now"
+                            onClick={() => setViewRule(r)}
+                            className="btn-secondary py-1 px-2 text-[11px]"
+                            title="View Details"
                           >
-                            <Play className="w-3 h-3" />
-                            <span>Run Now</span>
+                            <Eye className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
@@ -510,7 +653,15 @@ export default function RecurringBillsPage() {
               <label className="block text-xs font-semibold text-[#334155] mb-1">Entry Type</label>
               <select
                 value={form.entry_type}
-                onChange={(e) => setForm({ ...form, entry_type: e.target.value })}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  const nextCats = nextType === 'income' ? incomeCategories : expenseCategories;
+                  setForm({
+                    ...form,
+                    entry_type: nextType,
+                    category: nextCats.includes(form.category) ? form.category : nextCats[0] || 'other',
+                  });
+                }}
                 className="ledger-input text-xs"
               >
                 <option value="expense">Expense Bill</option>
@@ -520,12 +671,17 @@ export default function RecurringBillsPage() {
 
             <div>
               <label className="block text-xs font-semibold text-[#334155] mb-1">Category</label>
-              <input
-                type="text"
+              <select
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="ledger-input text-xs"
-              />
+              >
+                {(form.entry_type === 'income' ? incomeCategories : expenseCategories).map((c) => (
+                  <option key={c} value={c}>
+                    {formatLabel(c)}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -551,7 +707,7 @@ export default function RecurringBillsPage() {
                 onChange={(e) => setForm({ ...form, currency: e.target.value })}
                 className="ledger-input text-xs"
               >
-                {CURRENCIES.map((c) => (
+                {currencies.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -583,19 +739,52 @@ export default function RecurringBillsPage() {
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#334155] mb-1">Payment Method</label>
-              <select
-                value={form.payment_method}
-                onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
+            {form.entry_type === 'expense' && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-[#334155] mb-1">Payment Method</label>
+                  <select
+                    value={form.payment_method}
+                    onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
+                    className="ledger-input text-xs"
+                  >
+                    {paymentMethods.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {formatLabel(pm)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#334155] mb-1">Malaysia LHDN Tax Relief Tag</label>
+                  <select
+                    value={form.tax_relief_category}
+                    onChange={(e) => setForm({ ...form, tax_relief_category: e.target.value })}
+                    className="ledger-input text-xs"
+                  >
+                    <option value="none">None (Non-Deductible)</option>
+                    {lhdnTags
+                      .filter((t) => String(t.tag_key).toLowerCase() !== 'none')
+                      .map((t) => (
+                        <option key={t.tag_key} value={t.tag_key}>
+                          {t.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#334155] mb-1">Notes</label>
+              <input
+                type="text"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="Optional note for auto-generated ledger record..."
                 className="ledger-input text-xs"
-              >
-                {PAYMENT_METHODS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {formatLabel(pm)}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             <div className="flex items-center gap-2 pt-5">
@@ -621,6 +810,99 @@ export default function RecurringBillsPage() {
             </LoadingButton>
           </div>
         </form>
+      </Modal>
+
+      {/* 查看周期规则完整详情弹窗（除 ID 外显示全部字段） */}
+      <Modal
+        open={Boolean(viewRule)}
+        onClose={() => setViewRule(null)}
+        title="Recurring Rule Details"
+        subtitle={viewRule ? formatLabel(viewRule.rule_name) : ''}
+        maxWidthClass="max-w-lg"
+      >
+        {viewRule && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B]">
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Rule Name</div>
+                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.rule_name)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Entry Type</div>
+                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.entry_type)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Category</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.category)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Frequency</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.frequency)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Amount</div>
+                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5 tabular-nums">
+                  {formatCurrency(viewRule.amount, viewRule.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Currency</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{viewRule.currency}</div>
+              </div>
+              {viewRule.entry_type === 'expense' && (
+                <>
+                  <div>
+                    <div className="text-[10px] uppercase text-[#64748B] font-semibold">Payment Method</div>
+                    <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.payment_method)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-[#64748B] font-semibold">LHDN Tax Relief Tag</div>
+                    <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.tax_relief_category || 'none')}</div>
+                  </div>
+                </>
+              )}
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Next Run Date</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5 tabular-nums">{formatDate(viewRule.next_run_date)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Last Run Date</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5 tabular-nums">
+                  {viewRule.last_run_date ? formatDate(viewRule.last_run_date) : 'Never Run Yet'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Status</div>
+                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.status)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Auto-Create On Due Date</div>
+                <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{viewRule.auto_create ? 'Enabled' : 'Disabled'}</div>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Notes</div>
+                <div className="text-[#334155] dark:text-[#CBD5E1] mt-0.5">{viewRule.notes || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Created At</div>
+                <div className="text-[#64748B] mt-0.5 tabular-nums">
+                  {viewRule.created_at ? new Date(viewRule.created_at).toLocaleString() : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[#64748B] font-semibold">Updated At</div>
+                <div className="text-[#64748B] mt-0.5 tabular-nums">
+                  {viewRule.updated_at ? new Date(viewRule.updated_at).toLocaleString() : '—'}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setViewRule(null)} className="btn-secondary text-xs py-2 px-4">
+                Close
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmDeleteModal

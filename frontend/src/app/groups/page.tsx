@@ -9,12 +9,14 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Pencil,
   UserPlus,
   ArrowRight,
   CheckCircle2,
   Share2,
   Sparkles,
   Receipt,
+  ChevronDown,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
@@ -33,6 +35,7 @@ export default function GroupTripsPage() {
 
   const [groups, setGroups] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -48,9 +51,15 @@ export default function GroupTripsPage() {
     membersText: 'Alex, Bella, Chen',
   });
 
-  // 添加成员
+  // 添加 / 编辑 / 删除成员
   const [newMemberName, setNewMemberName] = useState('');
   const [addingMember, setAddingMember] = useState(false);
+  const [editMemberTarget, setEditMemberTarget] = useState<{ id: string; name: string } | null>(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberError, setEditMemberError] = useState('');
+  const [savingMember, setSavingMember] = useState(false);
+  const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deletingMember, setDeletingMember] = useState(false);
 
   // 添加群组共享消费弹窗
   const [expModalOpen, setExpModalOpen] = useState(false);
@@ -83,6 +92,10 @@ export default function GroupTripsPage() {
         const list = res.groups || [];
         setGroups(list);
         setSelectedId((prev) => (prev && list.some((g) => g.id === prev) ? prev : list[0]?.id || ''));
+        setExpandedGroupIds((prev) => {
+          if (Object.keys(prev).length > 0 || list.length === 0) return prev;
+          return { [list[0].id]: true };
+        });
         if (showToast) showSuccess('Group Trips Refreshed', 'Synced Group Balances & Simplified Debts.');
       } catch (err: any) {
         showError('Load Failed', err.message);
@@ -148,12 +161,13 @@ export default function GroupTripsPage() {
     }
   };
 
-  const handleAddMember = async (e: React.FormEvent) => {
+  const handleAddMemberForGroup = async (e: React.FormEvent, groupId: string) => {
     e.preventDefault();
-    if (!activeGroup || !newMemberName.trim() || addingMember) return;
+    if (!newMemberName.trim() || addingMember) return;
+    setSelectedId(groupId);
     setAddingMember(true);
     try {
-      const res = await apiRequest(`/groups/${activeGroup.id}/members`, {
+      const res = await apiRequest(`/groups/${groupId}/members`, {
         method: 'POST',
         body: { member_name: newMemberName.trim() },
       });
@@ -167,15 +181,15 @@ export default function GroupTripsPage() {
     }
   };
 
-  const openAddExpense = () => {
-    if (!activeGroup) return;
-    const allIds = (activeGroup.members || []).map((m: any) => m.id);
+  const openAddExpenseForGroup = (group: any) => {
+    setSelectedId(group.id);
+    const allIds = (group.members || []).map((m: any) => m.id);
     setExpErrors({});
     setExpForm({
       title: '',
       category: 'travel',
       amount: '',
-      currency: activeGroup.currency || 'MYR',
+      currency: group.currency || 'MYR',
       expense_date: new Date().toISOString().slice(0, 10),
       paid_by_member_id: allIds[0] || '',
       split_member_ids: allIds,
@@ -214,13 +228,13 @@ export default function GroupTripsPage() {
     }
   };
 
-  const handleSettleTransfer = async (t: any) => {
-    if (!activeGroup || settlingKey) return;
+  const handleSettleTransferForGroup = async (groupId: string, t: any) => {
+    if (settlingKey) return;
     const key = `${t.from_member_id}-${t.to_member_id}`;
     setSettlingKey(key);
     try {
       const res = await withMinDelay(
-        apiRequest(`/groups/${activeGroup.id}/settlements`, {
+        apiRequest(`/groups/${groupId}/settlements`, {
           method: 'POST',
           body: {
             from_member_id: t.from_member_id,
@@ -240,16 +254,16 @@ export default function GroupTripsPage() {
     }
   };
 
-  const handleShareWhatsApp = () => {
-    if (!activeGroup) return;
+  const handleShareWhatsAppForGroup = (group: any) => {
+    if (!group) return;
     const lines = [
-      `Group Settlement Summary — ${activeGroup.group_name}`,
-      `Total Group Spend: RM ${Number(activeGroup.total_group_spend || 0).toFixed(2)}`,
+      `Group Settlement Summary — ${group.group_name}`,
+      `Total Group Spend: RM ${Number(group.total_group_spend || 0).toFixed(2)}`,
       '',
-      ...(activeGroup.simplified_transfers?.length > 0
+      ...(group.simplified_transfers?.length > 0
         ? [
             'Simplified Transfers (Min-Cash-Flow):',
-            ...activeGroup.simplified_transfers.map(
+            ...group.simplified_transfers.map(
               (t: any, i: number) =>
                 `${i + 1}. ${t.from_member_name} -> ${t.to_member_name}: RM ${Number(t.amount).toFixed(2)}`
             ),
@@ -306,7 +320,7 @@ export default function GroupTripsPage() {
           {activeGroup && (
             <button
               type="button"
-              onClick={handleShareWhatsApp}
+              onClick={() => handleShareWhatsAppForGroup(activeGroup)}
               className="btn-secondary py-2 px-3.5 text-xs"
             >
               <Share2 className="w-3.5 h-3.5" />
@@ -330,219 +344,295 @@ export default function GroupTripsPage() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* 左侧群组列表 */}
-            <div className="lg:col-span-4 space-y-2.5">
-              {groups.map((g) => {
-                const active = g.id === activeGroup?.id;
-                return (
+          <div className="space-y-4">
+            {groups.map((g) => {
+              const isOpen = Boolean(expandedGroupIds[g.id]);
+              return (
+                <div key={g.id} className="ledger-card overflow-hidden">
+                  {/* 可点击展开 / 收起的群组 Dropdown 标题栏 */}
                   <div
-                    key={g.id}
-                    onClick={() => setSelectedId(g.id)}
-                    className={`ledger-card p-4 cursor-pointer transition space-y-2 ${
-                      active ? 'ring-2 ring-[#111827] dark:ring-[#F8FAFC]' : ''
-                    }`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSelectedId(g.id);
+                      setExpandedGroupIds((prev) => ({ ...prev, [g.id]: !prev[g.id] }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(g.id);
+                        setExpandedGroupIds((prev) => ({ ...prev, [g.id]: !prev[g.id] }));
+                      }
+                    }}
+                    className="w-full p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/50 transition-colors"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-display font-bold text-sm text-[#0F172A]">{g.group_name}</div>
-                        <div className="text-[11px] text-[#64748B]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#F1F5F9] dark:bg-[#1E293B] border border-[#E2E8F0] dark:border-[#334155] flex items-center justify-center shrink-0">
+                        <Plane className="w-4 h-4 text-[#0F172A] dark:text-[#F8FAFC]" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-display font-bold text-base text-[#0F172A] dark:text-[#F8FAFC] break-words">
+                            {g.group_name}
+                          </h2>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F1F5F9] dark:bg-[#1E293B] text-[#475569] dark:text-[#CBD5E1]">
+                            {g.currency || 'MYR'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[#64748B] mt-0.5">
                           {g.members?.length || 0} members · {g.expenses?.length || 0} expenses · {formatDate(g.trip_start_date)}
                         </div>
                       </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <div className="text-[10px] uppercase font-semibold text-[#64748B]">Total Spend</div>
+                        <div className="font-display font-bold text-sm sm:text-base text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
+                          {formatCurrency(g.total_group_spend || 0, 'MYR')}
+                        </div>
+                      </div>
+
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setDeleteTarget(g);
                         }}
-                        className="p-1 rounded-lg text-[#DC2626] hover:bg-[#FEF2F2]"
+                        className="p-2 rounded-lg border border-[#FECACA] text-[#DC2626] hover:bg-[#FEF2F2] dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-950/30"
                         title="Delete Group"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    </div>
-                    <div className="flex items-center justify-between text-xs pt-1 border-t border-[#E5E7EB]">
-                      <span className="text-[#64748B]">Total Spend:</span>
-                      <strong className="text-[#0F172A] tabular-nums">
-                        {formatCurrency(g.total_group_spend || 0, 'MYR')}
-                      </strong>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
 
-            {/* 右侧群组详情与最优债务简化面板 */}
-            {activeGroup && (
-              <div className="lg:col-span-8 space-y-4">
-                {/* 最优清账方案卡片 */}
-                <div className="ledger-card p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="font-display font-bold text-base text-[#0F172A] flex items-center gap-2">
-                        <Sparkles className="w-4 h-4" />
-                        <span>Smart Debt Simplification — {activeGroup.group_name}</span>
-                      </h2>
-                      <p className="text-xs text-[#64748B] mt-0.5">
-                        Total Group Spend: <strong>{formatCurrency(activeGroup.total_group_spend, 'MYR')}</strong>
-                        {activeGroup.transfers_saved > 0
-                          ? ` · Saved ${activeGroup.transfers_saved} redundant transfer(s)!`
-                          : ''}
-                      </p>
-                    </div>
-                    <button type="button" onClick={openAddExpense} className="btn-primary py-2 px-3.5 text-xs">
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Shared Expense</span>
-                    </button>
-                  </div>
-
-                  {activeGroup.simplified_transfers?.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#065F46] flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Everyone In This Group Is 100% Settled!</span>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {activeGroup.simplified_transfers.map((t: any) => {
-                        const key = `${t.from_member_id}-${t.to_member_id}`;
-                        return (
-                          <div
-                            key={key}
-                            className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3"
-                          >
-                            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#0F172A]">
-                              <span className="px-2.5 py-1 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]">
-                                {t.from_member_name}
-                              </span>
-                              <ArrowRight className="w-4 h-4 text-[#64748B]" />
-                              <span className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
-                                {t.to_member_name}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <span className="font-display font-bold text-sm text-[#0F172A] tabular-nums">
-                                {formatCurrency(t.amount, 'MYR')}
-                              </span>
-                              <LoadingButton
-                                type="button"
-                                loading={settlingKey === key}
-                                loadingText="Settling..."
-                                onClick={() => handleSettleTransfer(t)}
-                                className="py-1.5 px-3 text-xs"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Mark Settled</span>
-                              </LoadingButton>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* 成员余额表与新增成员 */}
-                <div className="ledger-card p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display font-bold text-sm text-[#0F172A]">
-                      Members &amp; Net Balances ({activeGroup.members?.length || 0})
-                    </h3>
-                    <form onSubmit={handleAddMember} className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={newMemberName}
-                        onChange={(e) => setNewMemberName(e.target.value)}
-                        placeholder="Add member name..."
-                        className="ledger-input py-1.5 text-xs w-40"
-                      />
-                      <LoadingButton type="submit" variant="secondary" loading={addingMember} className="py-1.5 px-3 text-xs">
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Add</span>
-                      </LoadingButton>
-                    </form>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                    {(activeGroup.member_balances || []).map((mb: any) => (
-                      <div key={mb.member_id} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
-                        <div className="font-bold text-[#0F172A]">{mb.member_name}</div>
-                        <div className="text-[11px] text-[#64748B]">
-                          Paid: {formatCurrency(mb.total_paid, 'MYR')} · Share: {formatCurrency(mb.total_share, 'MYR')}
-                        </div>
-                        <div
-                          className={`font-bold tabular-nums ${
-                            mb.net_balance > 0.01
-                              ? 'text-[#059669]'
-                              : mb.net_balance < -0.01
-                              ? 'text-[#DC2626]'
-                              : 'text-[#64748B]'
-                          }`}
-                        >
-                          {mb.net_balance > 0.01
-                            ? `Gets back +${formatCurrency(mb.net_balance, 'MYR')}`
-                            : mb.net_balance < -0.01
-                            ? `Owes ${formatCurrency(Math.abs(mb.net_balance), 'MYR')}`
-                            : 'Settled (RM 0.00)'}
-                        </div>
+                      <div className="p-1.5 rounded-lg bg-[#F1F5F9] dark:bg-[#1E293B] text-[#475569] dark:text-[#CBD5E1]">
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+                        />
                       </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 群组消费记录表 */}
-                <div className="ledger-card overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
-                    <h3 className="font-display font-bold text-sm text-[#0F172A] flex items-center gap-2">
-                      <Receipt className="w-4 h-4" />
-                      <span>Shared Group Expenses ({activeGroup.expenses?.length || 0})</span>
-                    </h3>
-                  </div>
-                  {activeGroup.expenses?.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-[#64748B]">
-                      No shared expenses logged in this group yet. Click &quot;Add Shared Expense&quot; above!
                     </div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-[#F8FAFC] border-b border-[#E5E7EB] text-[11px] font-semibold text-[#64748B] uppercase">
-                          <tr>
-                            <th className="py-2.5 px-4 whitespace-nowrap">No</th>
-                            <th className="py-2.5 px-4">Date</th>
-                            <th className="py-2.5 px-4">Title</th>
-                            <th className="py-2.5 px-4">Paid By</th>
-                            <th className="py-2.5 px-4">Original</th>
-                            <th className="py-2.5 px-4">MYR Equivalent</th>
-                            <th className="py-2.5 px-4">Split Count</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#E5E7EB]">
-                          {activeGroup.expenses.map((ex: any, idx: number) => (
-                            <tr key={ex.id}>
-                              <td className="py-2.5 px-4 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
-                                {idx + 1}
-                              </td>
-                              <td className="py-2.5 px-4 tabular-nums">{formatDate(ex.expense_date)}</td>
-                              <td className="py-2.5 px-4 font-bold text-[#0F172A]">{ex.title}</td>
-                              <td className="py-2.5 px-4">{ex.paid_by_name}</td>
-                              <td className="py-2.5 px-4 tabular-nums">
-                                {formatCurrency(ex.amount, ex.currency)}
-                              </td>
-                              <td className="py-2.5 px-4 font-bold tabular-nums text-[#0F172A]">
-                                {formatCurrency(ex.base_amount_myr, 'MYR')}
-                              </td>
-                              <td className="py-2.5 px-4">
-                                {(ex.split_member_ids || []).length} people
-                              </td>
-                            </tr>
+                  </div>
+
+                  {/* 展开后的三大整齐 Section 内容区 */}
+                  {isOpen && (
+                    <div className="border-t border-[#E5E7EB] dark:border-[#1E293B] p-4 sm:p-6 space-y-6 bg-[#F8FAFC]/50 dark:bg-[#0B1220]/40">
+                      {/* Section 1: Smart Debt Simplification */}
+                      <section className="ledger-card p-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="font-display font-bold text-sm sm:text-base text-[#0F172A] flex items-center gap-2">
+                              <Sparkles className="w-4 h-4" />
+                              <span>1. Smart Debt Simplification</span>
+                            </h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                              Total Group Spend: <strong>{formatCurrency(g.total_group_spend, 'MYR')}</strong>
+                              {g.transfers_saved > 0
+                                ? ` · Saved ${g.transfers_saved} redundant transfer(s)!`
+                                : ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleShareWhatsAppForGroup(g)}
+                              className="btn-secondary py-2 px-3 text-xs"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                              <span>Share WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openAddExpenseForGroup(g)}
+                              className="btn-primary py-2 px-3.5 text-xs"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Shared Expense</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {g.simplified_transfers?.length === 0 ? (
+                          <div className="p-4 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#065F46] flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>Everyone In This Group Is 100% Settled!</span>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {g.simplified_transfers.map((t: any) => {
+                              const key = `${t.from_member_id}-${t.to_member_id}`;
+                              return (
+                                <div
+                                  key={key}
+                                  className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-3"
+                                >
+                                  <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#0F172A]">
+                                    <span className="px-2.5 py-1 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]">
+                                      {t.from_member_name}
+                                    </span>
+                                    <ArrowRight className="w-4 h-4 text-[#64748B]" />
+                                    <span className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+                                      {t.to_member_name}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3">
+                                    <span className="font-display font-bold text-sm text-[#0F172A] tabular-nums">
+                                      {formatCurrency(t.amount, 'MYR')}
+                                    </span>
+                                    <LoadingButton
+                                      type="button"
+                                      loading={settlingKey === key}
+                                      loadingText="Settling..."
+                                      onClick={() => handleSettleTransferForGroup(g.id, t)}
+                                      className="py-1.5 px-3 text-xs"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>Mark Settled</span>
+                                    </LoadingButton>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Section 2: Members & Net Balances */}
+                      <section className="ledger-card p-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="font-display font-bold text-sm text-[#0F172A]">
+                            2. Members &amp; Net Balances ({g.members?.length || 0})
+                          </h3>
+                          <form onSubmit={(e) => handleAddMemberForGroup(e, g.id)} className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                            <input
+                              type="text"
+                              value={newMemberName}
+                              onChange={(e) => setNewMemberName(e.target.value)}
+                              placeholder="Add member name..."
+                              className="ledger-input py-1.5 text-xs w-full sm:w-44"
+                            />
+                            <LoadingButton type="submit" variant="secondary" loading={addingMember} className="py-1.5 px-3 text-xs">
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>Add</span>
+                            </LoadingButton>
+                          </form>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                          {(g.member_balances || []).map((mb: any) => (
+                            <div
+                              key={mb.member_id}
+                              className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] break-words">
+                                  {mb.member_name}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedId(g.id);
+                                      setEditMemberTarget({ id: mb.member_id, name: mb.member_name });
+                                      setEditMemberName(mb.member_name);
+                                      setEditMemberError('');
+                                    }}
+                                    className="p-1 rounded-md text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60 dark:hover:text-white dark:hover:bg-[#1E293B]"
+                                    title="Edit Member"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedId(g.id);
+                                      setDeleteMemberTarget({ id: mb.member_id, name: mb.member_name });
+                                    }}
+                                    className="p-1 rounded-md text-[#DC2626] hover:bg-[#FEF2F2] dark:text-red-400 dark:hover:bg-red-950/40"
+                                    title="Delete Member"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                Paid: {formatCurrency(mb.total_paid, 'MYR')} · Share: {formatCurrency(mb.total_share, 'MYR')}
+                              </div>
+                              <div
+                                className={`font-bold tabular-nums ${
+                                  mb.net_balance > 0.01
+                                    ? 'text-[#059669]'
+                                    : mb.net_balance < -0.01
+                                    ? 'text-[#DC2626]'
+                                    : 'text-[#64748B]'
+                                }`}
+                              >
+                                {mb.net_balance > 0.01
+                                  ? `Gets back +${formatCurrency(mb.net_balance, 'MYR')}`
+                                  : mb.net_balance < -0.01
+                                  ? `Owes ${formatCurrency(Math.abs(mb.net_balance), 'MYR')}`
+                                  : 'Settled (RM 0.00)'}
+                              </div>
+                            </div>
                           ))}
-                        </tbody>
-                      </table>
+                        </div>
+                      </section>
+
+                      {/* Section 3: Shared Group Expenses */}
+                      <section className="ledger-card overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                          <h3 className="font-display font-bold text-sm text-[#0F172A] flex items-center gap-2">
+                            <Receipt className="w-4 h-4" />
+                            <span>3. Shared Group Expenses ({g.expenses?.length || 0})</span>
+                          </h3>
+                        </div>
+                        {g.expenses?.length === 0 ? (
+                          <div className="p-8 text-center text-xs text-[#64748B]">
+                            No shared expenses logged in this group yet. Click &quot;Add Shared Expense&quot; above!
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-[#F8FAFC] border-b border-[#E5E7EB] text-[11px] font-semibold text-[#64748B] uppercase">
+                                <tr>
+                                  <th className="py-2.5 px-4 whitespace-nowrap">No</th>
+                                  <th className="py-2.5 px-4">Date</th>
+                                  <th className="py-2.5 px-4">Title</th>
+                                  <th className="py-2.5 px-4">Paid By</th>
+                                  <th className="py-2.5 px-4">Original</th>
+                                  <th className="py-2.5 px-4">MYR Equivalent</th>
+                                  <th className="py-2.5 px-4">Split Count</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E5E7EB]">
+                                {g.expenses.map((ex: any, idx: number) => (
+                                  <tr key={ex.id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60 transition-colors">
+                                    <td className="py-2.5 px-4 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="py-2.5 px-4 tabular-nums">{formatDate(ex.expense_date)}</td>
+                                    <td className="py-2.5 px-4 font-bold text-[#0F172A]">{ex.title}</td>
+                                    <td className="py-2.5 px-4">{ex.paid_by_name}</td>
+                                    <td className="py-2.5 px-4 tabular-nums">
+                                      {formatCurrency(ex.amount, ex.currency)}
+                                    </td>
+                                    <td className="py-2.5 px-4 font-bold tabular-nums text-[#0F172A]">
+                                      {formatCurrency(ex.base_amount_myr, 'MYR')}
+                                    </td>
+                                    <td className="py-2.5 px-4">
+                                      {(ex.split_member_ids || []).length} people
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
                     </div>
                   )}
                 </div>
-              </div>
-            )}
+              );
+            })}
           </div>
         )}
       </div>
@@ -735,6 +825,91 @@ export default function GroupTripsPage() {
           </div>
         </form>
       </Modal>
+
+      {/* 编辑群组成员弹窗 */}
+      <Modal
+        open={Boolean(editMemberTarget)}
+        onClose={() => setEditMemberTarget(null)}
+        title="Edit Group Member"
+        maxWidthClass="max-w-sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeGroup || !editMemberTarget || savingMember) return;
+            if (!editMemberName.trim()) {
+              setEditMemberError('Member Name Is Required.');
+              return;
+            }
+            setSavingMember(true);
+            try {
+              const res = await withMinDelay(
+                apiRequest(`/groups/${activeGroup.id}/members/${editMemberTarget.id}`, {
+                  method: 'PUT',
+                  body: { member_name: editMemberName.trim() },
+                }),
+                220
+              );
+              showSuccess('Member Updated', res.message);
+              setEditMemberTarget(null);
+              await loadGroups(false);
+            } catch (err: any) {
+              showError('Update Failed', err.message);
+            } finally {
+              setSavingMember(false);
+            }
+          }}
+          noValidate
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Member Name *</label>
+            <input
+              type="text"
+              value={editMemberName}
+              onChange={(e) => {
+                setEditMemberName(e.target.value);
+                setEditMemberError('');
+              }}
+              className={`ledger-input text-xs ${editMemberError ? 'ledger-input-error' : ''}`}
+            />
+            {editMemberError && <span className="field-error-text">{editMemberError}</span>}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setEditMemberTarget(null)} className="btn-secondary text-xs py-2">
+              Cancel
+            </button>
+            <LoadingButton type="submit" loading={savingMember} loadingText="Saving..." className="text-xs py-2">
+              Save
+            </LoadingButton>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteMemberTarget)}
+        onClose={() => setDeleteMemberTarget(null)}
+        onConfirm={async () => {
+          if (!activeGroup || !deleteMemberTarget || deletingMember) return;
+          setDeletingMember(true);
+          try {
+            const res = await withMinDelay(
+              apiRequest(`/groups/${activeGroup.id}/members/${deleteMemberTarget.id}`, { method: 'DELETE' }),
+              220
+            );
+            showSuccess('Member Deleted', res.message);
+            setDeleteMemberTarget(null);
+            await loadGroups(false);
+          } catch (err: any) {
+            showError('Cannot Delete Member', err.message);
+          } finally {
+            setDeletingMember(false);
+          }
+        }}
+        loading={deletingMember}
+        title="Delete Group Member"
+        message={`Remove member "${deleteMemberTarget?.name}" from this group? (Members with existing shared expenses cannot be deleted until those expenses are removed.)`}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
