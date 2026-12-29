@@ -1,0 +1,121 @@
+# 文件说明：GitHub Actions 全栈 CI/CD 流水线（自动校验 Frontend/Backend/AI + 自动部署 Cloud Run 与 Vercel）
+name: Tracker System CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci-frontend:
+    name: CI - Next.js Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api' }}
+
+  ci-backend:
+    name: CI - Node.js Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: node --check src/server.js
+      - run: npm run test:unit
+
+  ci-ai:
+    name: CI - Python AI Microservice
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-fine-tuning
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: pytest
+
+  deploy-cloud-run:
+    name: CD - Deploy AI & Backend to Google Cloud Run
+    needs: [ci-frontend, ci-backend, ci-ai]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.GCP_SA_KEY != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy AI Microservice (Cloud Run)
+        id: deploy-ai
+        run: |
+          gcloud run deploy tracker-system-ai \
+            --source ./ai-fine-tuning \
+            --region ${{ vars.GCP_REGION || 'us-central1' }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --min-instances 0 \
+            --max-instances 2 \
+            --memory 512Mi \
+            --set-env-vars "INTERNAL_AI_KEY=${{ secrets.INTERNAL_AI_KEY }}"
+          AI_URL=$(gcloud run services describe tracker-system-ai --region ${{ vars.GCP_REGION || 'us-central1' }} --format 'value(status.url)')
+          echo "ai_url=$AI_URL" >> $GITHUB_OUTPUT
+
+      - name: Deploy Node.js Backend (Cloud Run)
+        run: |
+          gcloud run deploy tracker-system-backend \
+            --source ./backend \
+            --region ${{ vars.GCP_REGION || 'us-central1' }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --min-instances 0 \
+            --max-instances 3 \
+            --memory 512Mi \
+            --set-env-vars "NODE_ENV=production,DATABASE_URL=${{ secrets.DATABASE_URL }},JWT_SECRET=${{ secrets.JWT_SECRET }},JWT_REFRESH_SECRET=${{ secrets.JWT_REFRESH_SECRET }},GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }},AI_FINE_TUNING_URL=${{ steps.deploy-ai.outputs.ai_url }},INTERNAL_AI_KEY=${{ secrets.INTERNAL_AI_KEY }},FRONTEND_URL=${{ vars.FRONTEND_URL }},ALLOW_VERCEL_PREVIEWS=true,MAIL_HOST=${{ secrets.MAIL_HOST }},MAIL_PORT=${{ secrets.MAIL_PORT }},MAIL_USERNAME=${{ secrets.MAIL_USERNAME }},MAIL_PASSWORD=${{ secrets.MAIL_PASSWORD }},MAIL_ENCRYPTION=${{ secrets.MAIL_ENCRYPTION }},MAIL_FROM_ADDRESS=${{ secrets.MAIL_FROM_ADDRESS }}"
+
+  deploy-vercel:
+    name: CD - Deploy Next.js Frontend to Vercel
+    needs: [ci-frontend, deploy-cloud-run]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.VERCEL_TOKEN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy Frontend to Vercel Production
+        uses: amondnet/vercel-action@v25
+        with:
+          vercel-token: ${{ secrets.VERCEL_TOKEN }}
+          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
+          vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
+          working-directory: ./frontend
+          vercel-args: '--prod'

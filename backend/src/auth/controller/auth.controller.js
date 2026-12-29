@@ -57,10 +57,11 @@ async function issueSessionTokens(userRow, res) {
     expiresAt: new Date(Date.now() + 7 * 86400000),
   });
 
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('refreshToken', refreshToken, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.COOKIE_SAMESITE || (isProd ? 'none' : 'lax'),
+    secure: isProd,
     maxAge: 7 * 86400000,
   });
 

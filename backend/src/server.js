@@ -57,13 +57,24 @@ const PORT = Number(process.env.PORT) || 5000;
 // 3. 全局安全响应头、CORS 与请求体大小限制
 app.set('trust proxy', 1);
 app.use(securityHeaders);
+const allowedOrigins = String(process.env.FRONTEND_URL || process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((item) => item.trim().replace(/\/$/, ''))
+  .filter(Boolean);
 app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
         return callback(null, true);
       }
-      if (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL) {
+      const normalizedOrigin = origin.replace(/\/$/, '');
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, true);
+      }
+      if (
+        String(process.env.ALLOW_VERCEL_PREVIEWS || '').toLowerCase() === 'true' &&
+        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalizedOrigin)
+      ) {
         return callback(null, true);
       }
       const corsErr = new Error('CORS Origin Not Allowed.');

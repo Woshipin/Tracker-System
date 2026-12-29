@@ -2,24 +2,36 @@
  * 文件说明：PostgreSQL 数据库连接池配置（兼容 PgBouncer 事务级连接池、支持 10,000+ 并发与 RLS 行级安全上下文）
  */
 
+const path = require('path');
 const { Pool, types } = require('pg');
 require('dotenv').config();
+require('dotenv').config({ path: path.resolve(__dirname, '../../../.env.local') });
 
 // 1. 保持 PostgreSQL DATE 列（OID 1082）原样返回 'YYYY-MM-DD' 字符串，杜绝时区偏移或年份错误
 types.setTypeParser(1082, (val) => val);
 
-// 2. 支持 PgBouncer（设置 PGBOUNCER_URL 或 DB_PORT=6432 自动切换）与常规直连两种模式
+// 2. 支持 PgBouncer、云端 DATABASE_URL（应用用 Pooled，迁移用 DATABASE_URL_UNPOOLED）与本地直连
+const preferDirect = String(process.env.USE_DIRECT_DB || '').toLowerCase() === 'true';
+const neonUrl = preferDirect
+  ? (process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || '').trim()
+  : (process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || '').trim();
+const rawConnectionUrl = (process.env.PGBOUNCER_URL || neonUrl || '').trim();
 const isPgBouncer =
   String(process.env.PGBOUNCER_MODE || '').toLowerCase() === 'true' ||
   Boolean((process.env.PGBOUNCER_URL || '').trim());
+const useSsl =
+  String(process.env.DB_SSL || '').toLowerCase() === 'true' ||
+  /sslmode=(require|verify-full|verify-ca)/i.test(rawConnectionUrl) ||
+  /neon\.tech/i.test(rawConnectionUrl);
 
-const poolConfig = (process.env.PGBOUNCER_URL || '').trim()
+const poolConfig = rawConnectionUrl
   ? {
-      connectionString: process.env.PGBOUNCER_URL.trim(),
-      max: Number(process.env.DB_POOL_MAX) || 60,
+      connectionString: rawConnectionUrl,
+      max: Number(process.env.DB_POOL_MAX) || (isPgBouncer ? 60 : 20),
       idleTimeoutMillis: 20000,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 8000,
       allowExitOnIdle: true,
+      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     }
   : {
       host: process.env.DB_HOST || 'localhost',
@@ -33,6 +45,7 @@ const poolConfig = (process.env.PGBOUNCER_URL || '').trim()
       statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS) || 15000,
       application_name: 'tracker_system_api',
       allowExitOnIdle: true,
+      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     };
 
 const pool = new Pool(poolConfig);

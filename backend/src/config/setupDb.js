@@ -2,11 +2,17 @@
  * 文件说明：PostgreSQL 数据库自动创建引导脚本（若 tracker_system_db 不存在则安全初始化）
  */
 
+const path = require('path');
 const { Client } = require('pg');
 require('dotenv').config();
+require('dotenv').config({ path: path.resolve(__dirname, '../../../.env.local') });
 
-// 1. 校验数据库名称合法性并自动创建目标数据库
+// 1. 校验数据库名称合法性并自动创建目标数据库（云端 Neon DATABASE_URL 已预建库则跳过）
 async function ensureDatabase() {
+  if ((process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED || process.env.PGBOUNCER_URL || '').trim()) {
+    console.log('Cloud DATABASE_URL detected; skipping local CREATE DATABASE.');
+    return;
+  }
   const dbName = String(process.env.DB_NAME || 'tracker_system_db').trim();
   if (!/^[a-zA-Z0-9_]{1,63}$/.test(dbName)) {
     throw new Error(`Invalid DB_NAME "${dbName}". Only letters, numbers, and underscores are allowed.`);

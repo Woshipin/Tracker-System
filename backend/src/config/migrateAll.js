@@ -2,6 +2,7 @@
  * 文件说明：统一按依赖顺序执行所有数据库迁移（含多币种汇率、预算、周期账单、群组旅行、按月声明式分区与 PostgreSQL RLS 行级安全）
  */
 
+process.env.USE_DIRECT_DB = 'true';
 const pool = require('./db');
 const { ensureDatabase } = require('./setupDb');
 const { runAuthMigration } = require('../auth/db/migration');
