@@ -59,15 +59,13 @@ interface NavItem {
 
 const PUBLIC_PATHS = new Set(['/', '/login', '/register', '/reset-password', '/plans']);
 
-// 1. 用户工作区导航（label 与每个页面的 Header title 保持 100% 一致）
+// 1. 用户工作区导航（非下拉项排在上方，下拉分组 Friends 与 Setting 统一放在下方）
 const WORKSPACE_NAV: NavItem[] = [
   { href: '/dashboard', label: 'Dashboard', pageKey: 'dashboard', icon: LayoutDashboard },
   { href: '/expenses', label: 'Expense Tracker', pageKey: 'expenses', icon: Receipt },
   { href: '/income', label: 'Income Records', pageKey: 'income', icon: Wallet },
   { href: '/budgets', label: 'Budgets & Alerts', pageKey: 'budgets', icon: Target },
-  { href: '/splits', label: 'Friend Splits & Tags', pageKey: 'splits', icon: Users },
   { href: '/groups', label: 'Group Trips', pageKey: 'groups', icon: Plane },
-  { href: '/friends', label: 'Friend Records', pageKey: 'friends', icon: UserPlus },
   { href: '/reports', label: 'Tax & Reports', pageKey: 'reports', icon: FileSpreadsheet },
   {
     href: '/notifications',
@@ -78,21 +76,30 @@ const WORKSPACE_NAV: NavItem[] = [
   },
 ];
 
-// 1a. 账单与个人账户独立分组（与 Workspace 之间用水平线分隔，逻辑更清晰）
-const ACCOUNT_BILLING_NAV: NavItem[] = [
-  { href: '/billing', label: 'My Subscription Plans', pageKey: 'billing', icon: Layers },
-  { href: '/payment-cards', label: 'My Payment Cards', pageKey: 'payment_cards', icon: CreditCard },
-  { href: '/transactions', label: 'Transactions', pageKey: 'transactions', icon: ReceiptText },
-  { href: '/profile', label: 'Profile & Security', pageKey: 'profile', icon: UserCircle2 },
+// 1a. Friends 下拉分组（包含 Friend Splits & Tags 与 Friend Records，放在 Workspace 下方）
+const FRIENDS_NAV: NavItem[] = [
+  { href: '/splits', label: 'Friend Splits & Tags', pageKey: 'splits', icon: Users },
+  { href: '/friends', label: 'Friend Records', pageKey: 'friends', icon: UserPlus },
 ];
 
-// 1b. Setting 下拉菜单项（可在侧边栏展开/收起）
+// 1b. Setting 下拉菜单项（可在侧边栏展开/收起，放在 Workspace 下方）
 const SETTING_NAV: NavItem[] = [
   { href: '/categories', label: 'Category', pageKey: 'categories', icon: Tags },
   { href: '/payment-methods', label: 'Payment Method', pageKey: 'payment_methods', icon: WalletCards },
   { href: '/currencies', label: 'Currency (Live FX)', pageKey: 'currencies', icon: Coins },
   { href: '/exchange-rates', label: 'Live Exchange Rates', pageKey: 'exchange_rates', icon: Globe2 },
   { href: '/lhdn-tags', label: 'Malaysia LHDN Tax Relief Tag', pageKey: 'lhdn_tags', icon: Landmark },
+];
+
+// 1c. 账单与个人账户独立分组（Profile & Security 在上，Billing 下拉分组包含 My Subscription Plans / My Payment Cards / Transactions 在下）
+const ACCOUNT_TOP_NAV: NavItem[] = [
+  { href: '/profile', label: 'Profile & Security', pageKey: 'profile', icon: UserCircle2 },
+];
+
+const BILLING_DROPDOWN_NAV: NavItem[] = [
+  { href: '/billing', label: 'My Subscription Plans', pageKey: 'billing', icon: Layers },
+  { href: '/payment-cards', label: 'My Payment Cards', pageKey: 'payment_cards', icon: CreditCard },
+  { href: '/transactions', label: 'Transactions', pageKey: 'transactions', icon: ReceiptText },
 ];
 
 // 2. 管理员后台导航（label 与后台页面的 Header title 保持 100% 一致）
@@ -155,8 +162,14 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [redBorderEnabled, setRedBorderEnabled] = useState(true);
+  const [friendsOpen, setFriendsOpen] = useState(() =>
+    FRIENDS_NAV.some((item) => pathname === item.href)
+  );
   const [settingOpen, setSettingOpen] = useState(() =>
     SETTING_NAV.some((item) => pathname === item.href)
+  );
+  const [billingOpen, setBillingOpen] = useState(() =>
+    BILLING_DROPDOWN_NAV.some((item) => pathname === item.href)
   );
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const navScrollRef = useRef<HTMLElement | null>(null);
@@ -387,6 +400,88 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                 );
               })}
 
+              {/* 可展开/收起的 Friends 下拉分组（Friend Splits & Tags + Friend Records） */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setFriendsOpen((p) => !p)}
+                  title="Friends"
+                  className={`w-full flex items-center ${
+                    collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                  } py-2 rounded-lg text-[13px] font-medium transition ${
+                    FRIENDS_NAV.some((f) => pathname === f.href)
+                      ? 'text-[#0F172A] dark:text-white bg-[#F1F5F9] dark:bg-[#1E293B]'
+                      : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Users className="w-4 h-4 shrink-0" />
+                    {!collapsed && <span>Friends</span>}
+                  </span>
+                  {!collapsed && (
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        friendsOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {friendsOpen && (
+                  <div className={`${collapsed ? 'mt-1 space-y-0.5' : 'mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5'}`}>
+                    {FRIENDS_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = pathname === item.href;
+                      const allowed = canAccessPage(item.pageKey);
+                      if (!allowed) {
+                        return (
+                          <button
+                            key={item.href}
+                            type="button"
+                            onClick={() =>
+                              showError(
+                                'Page Access Restricted',
+                                `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                              )
+                            }
+                            title={`${item.label} (Locked)`}
+                            className={`w-full flex items-center ${
+                              collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                            } py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              {!collapsed && <span className="break-words text-left">{item.label}</span>}
+                            </span>
+                            {!collapsed && <Lock className="w-3 h-3 shrink-0" />}
+                          </button>
+                        );
+                      }
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          prefetch={false}
+                          title={item.label}
+                          className={`flex items-center ${
+                            collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                          } py-1.5 rounded-lg text-[12px] font-medium transition ${getNavItemClasses(
+                            item,
+                            active
+                          )}`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            {!collapsed && <span className="break-words">{item.label}</span>}
+                          </span>
+                          {!collapsed && renderCountBadge(item, active)}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* 可展开/收起的 Setting 下拉分组 */}
               <div className="pt-1">
                 <button
@@ -469,14 +564,14 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
               </div>
             </div>
 
-            {/* 独立水平分隔的 Billing & Account 分组 */}
+            {/* 独立水平分隔的 Billing & Account 分组（Profile 在上，Billing 下拉分组在下） */}
             <div className="space-y-0.5 pt-2 border-t border-[#E5E7EB]/80 dark:border-[#1E293B]">
               {!collapsed && (
                 <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
                   Billing &amp; Account
                 </div>
               )}
-              {ACCOUNT_BILLING_NAV.map((item) => {
+              {ACCOUNT_TOP_NAV.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 const allowed = canAccessPage(item.pageKey);
@@ -525,6 +620,88 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                   </Link>
                 );
               })}
+
+              {/* 可展开/收起的 Billing 下拉分组（My Subscription Plans / My Payment Cards / Transactions） */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBillingOpen((p) => !p)}
+                  title="Billing & Payments"
+                  className={`w-full flex items-center ${
+                    collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                  } py-2 rounded-lg text-[13px] font-medium transition ${
+                    BILLING_DROPDOWN_NAV.some((b) => pathname === b.href)
+                      ? 'text-[#0F172A] dark:text-white bg-[#F1F5F9] dark:bg-[#1E293B]'
+                      : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    {!collapsed && <span>Billing &amp; Plans</span>}
+                  </span>
+                  {!collapsed && (
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        billingOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {billingOpen && (
+                  <div className={`${collapsed ? 'mt-1 space-y-0.5' : 'mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5'}`}>
+                    {BILLING_DROPDOWN_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = pathname === item.href;
+                      const allowed = canAccessPage(item.pageKey);
+                      if (!allowed) {
+                        return (
+                          <button
+                            key={item.href}
+                            type="button"
+                            onClick={() =>
+                              showError(
+                                'Page Access Restricted',
+                                `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                              )
+                            }
+                            title={`${item.label} (Locked)`}
+                            className={`w-full flex items-center ${
+                              collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                            } py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              {!collapsed && <span className="break-words text-left">{item.label}</span>}
+                            </span>
+                            {!collapsed && <Lock className="w-3 h-3 shrink-0" />}
+                          </button>
+                        );
+                      }
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          prefetch={false}
+                          title={item.label}
+                          className={`flex items-center ${
+                            collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                          } py-1.5 rounded-lg text-[12px] font-medium transition ${getNavItemClasses(
+                            item,
+                            active
+                          )}`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            {!collapsed && <span className="break-words">{item.label}</span>}
+                          </span>
+                          {!collapsed && renderCountBadge(item, active)}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             {visibleAdminItems.length > 0 && (
@@ -801,6 +978,73 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                     );
                   })}
 
+                  {/* 移动端抽屉 Friends 下拉分组 */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setFriendsOpen((p) => !p)}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#475569] hover:bg-white hover:text-[#0F172A] transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Users className="w-4 h-4 shrink-0" />
+                        <span>Friends</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                          friendsOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {friendsOpen && (
+                      <div className="mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5">
+                        {FRIENDS_NAV.map((item) => {
+                          const Icon = item.icon;
+                          const active = pathname === item.href;
+                          const allowed = canAccessPage(item.pageKey);
+                          if (!allowed) {
+                            return (
+                              <button
+                                key={item.href}
+                                type="button"
+                                onClick={() => {
+                                  setMobileMenuOpen(false);
+                                  showError(
+                                    'Page Access Restricted',
+                                    `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                                  );
+                                }}
+                                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8]"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="text-left break-words">{item.label}</span>
+                                </span>
+                                <Lock className="w-3 h-3 shrink-0" />
+                              </button>
+                            );
+                          }
+                          return (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              onClick={() => setMobileMenuOpen(false)}
+                              className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium ${getNavItemClasses(
+                                item,
+                                active
+                              )}`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <Icon className="w-3.5 h-3.5 shrink-0" />
+                                <span>{item.label}</span>
+                              </span>
+                              {renderCountBadge(item, active)}
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* 移动端抽屉 Setting 下拉分组 */}
                   <div className="pt-1">
                     <button
@@ -868,12 +1112,12 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                   </div>
                 </div>
 
-                {/* 移动端独立水平分隔的 Billing & Account 分组 */}
+                {/* 移动端独立水平分隔的 Billing & Account 分组（Profile 在上，Billing 下拉分组在下） */}
                 <div className="space-y-0.5 pt-2.5 border-t border-[#E5E7EB] dark:border-[#1E293B]">
                   <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
                     Billing &amp; Account
                   </div>
-                  {ACCOUNT_BILLING_NAV.map((item) => {
+                  {ACCOUNT_TOP_NAV.map((item) => {
                     const Icon = item.icon;
                     const active = pathname === item.href;
                     const allowed = canAccessPage(item.pageKey);
@@ -917,6 +1161,73 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                       </Link>
                     );
                   })}
+
+                  {/* 移动端抽屉 Billing & Plans 下拉分组 */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setBillingOpen((p) => !p)}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#475569] hover:bg-white hover:text-[#0F172A] transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <CreditCard className="w-4 h-4 shrink-0" />
+                        <span>Billing &amp; Plans</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                          billingOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {billingOpen && (
+                      <div className="mt-1 ml-3 pl-2.5 border-l border-[#E2E8F0] dark:border-[#243045] space-y-0.5">
+                        {BILLING_DROPDOWN_NAV.map((item) => {
+                          const Icon = item.icon;
+                          const active = pathname === item.href;
+                          const allowed = canAccessPage(item.pageKey);
+                          if (!allowed) {
+                            return (
+                              <button
+                                key={item.href}
+                                type="button"
+                                onClick={() => {
+                                  setMobileMenuOpen(false);
+                                  showError(
+                                    'Page Access Restricted',
+                                    `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                                  );
+                                }}
+                                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[#94A3B8]"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="text-left break-words">{item.label}</span>
+                                </span>
+                                <Lock className="w-3 h-3 shrink-0" />
+                              </button>
+                            );
+                          }
+                          return (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              onClick={() => setMobileMenuOpen(false)}
+                              className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium ${getNavItemClasses(
+                                item,
+                                active
+                              )}`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <Icon className="w-3.5 h-3.5 shrink-0" />
+                                <span>{item.label}</span>
+                              </span>
+                              {renderCountBadge(item, active)}
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {visibleAdminItems.length > 0 && (
