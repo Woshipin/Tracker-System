@@ -229,12 +229,11 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         currency: args.currency || target.currency || user.currency || 'MYR',
         tax_relief_category: args.tax_relief_category || target.tax_relief_category || 'none',
         tax_rate: args.tax_rate !== undefined ? Number(args.tax_rate) : Number(target.tax_rate || 0),
-        service_charge_rate:
-          args.service_charge_rate !== undefined ? Number(args.service_charge_rate) : Number(target.service_charge_rate || 0),
-        service_charge:
-          args.service_charge !== undefined ? toMoney(args.service_charge) : toMoney(target.service_charge || 0),
-        other_charges:
-          args.other_charges !== undefined ? Number(args.other_charges) : Number(target.other_charges || 0),
+        extra_charge_type: args.extra_charge_type || target.extra_charge_type || 'fixed',
+        extra_charge_value:
+          args.extra_charge_value !== undefined ? Number(args.extra_charge_value) : Number(target.extra_charge_value || 0),
+        extra_charge_amount:
+          args.extra_charge_amount !== undefined ? toMoney(args.extra_charge_amount) : toMoney(target.extra_charge_amount || 0),
         notes: args.notes !== undefined ? args.notes : target.notes,
         total_tax: args.total_tax !== undefined ? toMoney(args.total_tax) : toMoney(target.total_tax),
         total_price: args.total_price !== undefined ? toMoney(args.total_price) : toMoney(target.total_price),

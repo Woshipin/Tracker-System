@@ -28,6 +28,8 @@ interface NotificationItem {
 
 interface OverdueSplitItem {
   id: string;
+  owner_user_id?: string;
+  friend_user_id?: string;
   friend_name: string;
   items_name: string;
   category: string;
@@ -40,7 +42,7 @@ interface OverdueSplitItem {
 }
 
 export default function NotificationsPage() {
-  const { canAccessPage, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
   // 1. 通知列表、超 7 天逾期分账、分页与筛选状态
@@ -319,25 +321,30 @@ export default function NotificationsPage() {
                       <Eye className="w-3.5 h-3.5" />
                       <span>View</span>
                     </button>
-                    <LoadingButton
-                      type="button"
-                      variant="secondary"
-                      loading={busySplitId === sp.id}
-                      onClick={() => handleOverdueRemind(sp.id)}
-                      className="py-1.5 px-2.5 text-xs"
-                    >
-                      <BellRing className="w-3.5 h-3.5" />
-                      <span>Remind Friend</span>
-                    </LoadingButton>
-                    <LoadingButton
-                      type="button"
-                      loading={busySplitId === sp.id}
-                      onClick={() => handleOverduePay(sp.id)}
-                      className="py-1.5 px-2.5 text-xs"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Mark Paid</span>
-                    </LoadingButton>
+                    {/* 严格权限：只有收钱的人（owner_user_id === 当前用户）才显示 Remind Friend 与 Mark Paid */}
+                    {(!sp.owner_user_id || sp.owner_user_id === user?.id) && (
+                      <>
+                        <LoadingButton
+                          type="button"
+                          variant="secondary"
+                          loading={busySplitId === sp.id}
+                          onClick={() => handleOverdueRemind(sp.id)}
+                          className="py-1.5 px-2.5 text-xs"
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          <span>Remind Friend</span>
+                        </LoadingButton>
+                        <LoadingButton
+                          type="button"
+                          loading={busySplitId === sp.id}
+                          onClick={() => handleOverduePay(sp.id)}
+                          className="py-1.5 px-2.5 text-xs"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Mark Paid</span>
+                        </LoadingButton>
+                      </>
+                    )}
                   </div>
                 </div>
               ))}

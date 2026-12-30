@@ -37,9 +37,9 @@ async function runExpensesMigration() {
         original_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         tax_rate NUMERIC(6, 2) NOT NULL DEFAULT 0,
         total_tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
-        service_charge_rate NUMERIC(6, 2) NOT NULL DEFAULT 0,
-        service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0,
-        other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        extra_charge_type VARCHAR(16) NOT NULL DEFAULT 'fixed',
+        extra_charge_value NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        extra_charge_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         notes TEXT NOT NULL DEFAULT '',
         document_image TEXT NOT NULL DEFAULT '',
@@ -61,6 +61,10 @@ async function runExpensesMigration() {
         original_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        apply_tax BOOLEAN NOT NULL DEFAULT TRUE,
+        apply_extra_charge BOOLEAN NOT NULL DEFAULT TRUE,
+        owner_friend_id UUID REFERENCES friend_records(id) ON DELETE SET NULL,
+        owner_name VARCHAR(120) NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
@@ -68,13 +72,31 @@ async function runExpensesMigration() {
     // 若之前同时存在 expenses 与 expense_record，删除残留旧 expenses 表
     await client.query('DROP TABLE IF EXISTS expenses CASCADE;');
 
-    // 1b. 无损增量字段（税率 %、服务费 % 与金额、其他费用/四舍五入）
+    // 1b. 无损增量字段（税率 %、Extra Charge 百分比/固定金额、明细行归属好友）并安全迁移后删除旧的 service_charge / other_charges 字段
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(6, 2) NOT NULL DEFAULT 0;`);
-    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge_rate NUMERIC(6, 2) NOT NULL DEFAULT 0;`);
-    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
-    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS extra_charge_type VARCHAR(16) NOT NULL DEFAULT 'fixed';`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS extra_charge_value NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS extra_charge_amount NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
+    await client.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='expense_record' AND column_name='service_charge') THEN
+          UPDATE expense_record
+          SET extra_charge_amount = CASE WHEN extra_charge_amount = 0 THEN COALESCE(service_charge, 0) + COALESCE(other_charges, 0) ELSE extra_charge_amount END,
+              extra_charge_type = CASE WHEN COALESCE(service_charge_rate, 0) > 0 AND extra_charge_value = 0 THEN 'percent' ELSE extra_charge_type END,
+              extra_charge_value = CASE WHEN extra_charge_value = 0 THEN (CASE WHEN COALESCE(service_charge_rate, 0) > 0 THEN service_charge_rate ELSE COALESCE(service_charge, 0) + COALESCE(other_charges, 0) END) ELSE extra_charge_value END;
+        END IF;
+      END $$;
+    `);
+    await client.query(`ALTER TABLE expense_record DROP COLUMN IF EXISTS service_charge_rate;`);
+    await client.query(`ALTER TABLE expense_record DROP COLUMN IF EXISTS service_charge;`);
+    await client.query(`ALTER TABLE expense_record DROP COLUMN IF EXISTS other_charges;`);
     await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12, 2);`);
+    await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS apply_tax BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS apply_extra_charge BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS owner_friend_id UUID REFERENCES friend_records(id) ON DELETE SET NULL;`);
+    await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS owner_name VARCHAR(120) NOT NULL DEFAULT '';`);
 
     // 2. 创建百万级数据复合索引（含 Keyset Cursor 游标索引、LHDN 税务标签索引与全文搜索索引）
     await client.query('DROP INDEX IF EXISTS idx_expenses_user_date;');

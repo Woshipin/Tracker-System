@@ -59,9 +59,13 @@ async function getDashboardData(userId, filters = {}) {
   const incFilter = buildDateWhere('date', incParams);
   const expParams = [userId];
   let expFilter = buildDateWhere('date', expParams);
+  const taggedExpParams = [userId];
+  let taggedExpFilter = buildDateWhere('e.date', taggedExpParams);
   if (selectedCategories.length > 0) {
     expParams.push(selectedCategories);
     expFilter += ` AND LOWER(category) = ANY($${expParams.length}::text[])`;
+    taggedExpParams.push(selectedCategories);
+    taggedExpFilter += ` AND LOWER(e.category) = ANY($${taggedExpParams.length}::text[])`;
   }
 
   const trendExpParams = [userId];
@@ -89,6 +93,7 @@ async function getDashboardData(userId, filters = {}) {
   const [
     totalsIncomeRes,
     totalsExpenseRes,
+    taggedExpenseSplitsRes,
     pendingSplitsRes,
     overdueSplitsRes,
     categoryRes,
@@ -99,6 +104,18 @@ async function getDashboardData(userId, filters = {}) {
   ] = await Promise.all([
     pool.query(`SELECT COALESCE(SUM(${incMyrExpr}), 0)::numeric AS total FROM income_records WHERE user_id = $1${incFilter}`, incParams),
     pool.query(`SELECT COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total FROM expense_record WHERE user_id = $1${expFilter}`, expParams),
+    // 统计已分账给好友的金额（按对应支出账单汇率折算为 MYR），用于从个人总支出中扣减
+    pool.query(
+      `SELECT COALESCE(SUM(
+                CASE WHEN e.exchange_rate > 0 AND UPPER(COALESCE(e.currency, 'MYR')) <> 'MYR'
+                     THEN s.total_price * e.exchange_rate
+                     ELSE s.total_price END
+              ), 0)::numeric AS total
+       FROM expense_splits s
+       INNER JOIN expense_record e ON e.id = s.expense_id
+       WHERE s.owner_user_id = $1 AND e.user_id = $1${taggedExpFilter}`,
+      taggedExpParams
+    ),
     pool.query(
       "SELECT COUNT(*)::int AS count, COALESCE(SUM(total_price), 0)::numeric AS total FROM expense_splits WHERE owner_user_id = $1 AND LOWER(status) = 'unpaid'",
       [userId]
@@ -153,7 +170,10 @@ async function getDashboardData(userId, filters = {}) {
   ]);
 
   const totalIncome = Number(Number(totalsIncomeRes.rows[0].total || 0).toFixed(2));
-  const totalExpense = Number(Number(totalsExpenseRes.rows[0].total || 0).toFixed(2));
+  const grossExpense = Number(Number(totalsExpenseRes.rows[0].total || 0).toFixed(2));
+  const taggedSplitsTotal = Number(Number(taggedExpenseSplitsRes.rows[0].total || 0).toFixed(2));
+  // 个人净总支出 = 账单总额 - 已分给好友的金额（分账给朋友后，我的总支出立即扣减）
+  const totalExpense = Number(Math.max(0, grossExpense - taggedSplitsTotal).toFixed(2));
   const netCashFlow = Number((totalIncome - totalExpense).toFixed(2));
 
   // 3. 构造最近 6 个月趋势序列
@@ -179,6 +199,8 @@ async function getDashboardData(userId, filters = {}) {
     kpis: {
       totalIncome,
       totalExpense,
+      grossExpense,
+      taggedSplitsTotal,
       netCashFlow,
       savingsRate: totalIncome > 0 ? Number(((netCashFlow / totalIncome) * 100).toFixed(1)) : 0,
       pendingSplitsAmount: Number(pendingSplitsRes.rows[0].total || 0),

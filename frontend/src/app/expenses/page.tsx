@@ -4,12 +4,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic, Upload, Download } from 'lucide-react';
+import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic, Upload, Download, Repeat } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
 import { fileToCompressedDataUrl, downloadDocumentImage } from '@/lib/imageUtils';
 import { DocumentImageLightbox } from '@/components/DocumentImageLightbox';
+import { AutoScheduleModal } from '@/components/AutoScheduleModal';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -55,6 +56,19 @@ interface ExpenseLineItem {
   original_price: number | string;
   tax: number | string;
   total_price: number | string;
+  apply_tax?: boolean;
+  apply_extra_charge?: boolean;
+  owner_friend_id?: string | null;
+  owner_name?: string;
+}
+
+interface TaggedSplitBrief {
+  id: string;
+  friend_record_id?: string | null;
+  friend_name: string;
+  total_price: number;
+  status: string;
+  split_mode?: string;
 }
 
 interface ExpenseRecord {
@@ -67,10 +81,13 @@ interface ExpenseRecord {
   original_total_price: number;
   tax_rate?: number;
   total_tax: number;
-  service_charge_rate?: number;
-  service_charge?: number;
-  other_charges?: number;
+  extra_charge_type?: 'percent' | 'fixed';
+  extra_charge_value?: number;
+  extra_charge_amount?: number;
   total_price: number;
+  tagged_splits?: TaggedSplitBrief[];
+  tagged_total?: number;
+  net_my_expense?: number;
   payment_method: string;
   entry_source: string;
   currency: string;
@@ -104,6 +121,7 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
 
   // 1b. 来自数据库的字典下拉数据（Category、Payment Method、Currency、LHDN Tag）
   const [dbCategories, setDbCategories] = useState<CategoryOption[]>([]);
@@ -141,6 +159,7 @@ export default function ExpensesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [friendRecords, setFriendRecords] = useState<Array<{ id: string; friend_name: string }>>([]);
   const [form, setForm] = useState({
     items_name: '',
     category: 'dining',
@@ -153,30 +172,33 @@ export default function ExpensesPage() {
     original_total_price: '',
     tax_rate: '',
     total_tax: '0',
-    service_charge_rate: '',
-    service_charge: '',
-    other_charges: '',
+    extra_charge_type: 'fixed' as 'percent' | 'fixed',
+    extra_charge_value: '',
     total_price: '',
     notes: '',
     document_image: '',
     items_line: [
-      { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
+      { items_name: '', quantity: 1, unit_price: '', original_price: 0, tax: 0, total_price: 0, apply_tax: true, apply_extra_charge: true, owner_friend_id: '', owner_name: '' },
     ] as ExpenseLineItem[],
   });
 
-  // 2b. 从数据库加载 5 大下拉字典选项
+  // 2b. 从数据库加载 5 大下拉字典选项 + 个人 Friend Records（用于明细行直接指派归属人）
   const loadMasterOptions = useCallback(async () => {
     try {
-      const res = await apiRequest<{
-        categories: CategoryOption[];
-        payment_methods: PaymentMethodOption[];
-        currencies: CurrencyOption[];
-        lhdn_tax_tags: LhdnTagOption[];
-      }>('/master/expense-options');
+      const [res, fRes] = await Promise.all([
+        apiRequest<{
+          categories: CategoryOption[];
+          payment_methods: PaymentMethodOption[];
+          currencies: CurrencyOption[];
+          lhdn_tax_tags: LhdnTagOption[];
+        }>('/master/expense-options'),
+        apiRequest<{ friends?: Array<{ id: string; friend_name: string }> }>('/friends?limit=200').catch(() => ({ friends: [] })),
+      ]);
       setDbCategories(res.categories || []);
       setDbPaymentMethods(res.payment_methods || []);
       setDbCurrencies(res.currencies || []);
       setDbLhdnTags(res.lhdn_tax_tags || []);
+      setFriendRecords(fRes.friends || []);
     } catch {
       // 忽略静默异常
     }
@@ -291,13 +313,12 @@ export default function ExpensesPage() {
       original_total_price: '',
       tax_rate: '',
       total_tax: '',
-      service_charge_rate: '',
-      service_charge: '',
-      other_charges: '',
+      extra_charge_type: 'fixed',
+      extra_charge_value: '',
       total_price: '',
       notes: '',
       document_image: '',
-      items_line: [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '' }],
+      items_line: [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '', apply_tax: true, apply_extra_charge: true, owner_friend_id: '', owner_name: '' }],
     });
     setModalOpen(true);
   };
@@ -317,9 +338,8 @@ export default function ExpensesPage() {
       original_total_price: String(exp.original_total_price),
       tax_rate: exp.tax_rate ? String(exp.tax_rate) : '',
       total_tax: String(exp.total_tax),
-      service_charge_rate: exp.service_charge_rate ? String(exp.service_charge_rate) : '',
-      service_charge: exp.service_charge ? String(exp.service_charge) : '',
-      other_charges: exp.other_charges ? String(exp.other_charges) : '',
+      extra_charge_type: exp.extra_charge_type === 'percent' ? 'percent' : 'fixed',
+      extra_charge_value: exp.extra_charge_value ? String(exp.extra_charge_value) : '',
       total_price: String(exp.total_price),
       notes: exp.notes || '',
       document_image: exp.document_image || '',
@@ -330,13 +350,17 @@ export default function ExpensesPage() {
               quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
               unit_price: it.unit_price !== null && it.unit_price !== undefined ? it.unit_price : '',
               items_name: formatLabel(it.items_name),
+              apply_tax: it.apply_tax !== undefined ? Boolean(it.apply_tax) : true,
+              apply_extra_charge: it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true,
+              owner_friend_id: it.owner_friend_id || '',
+              owner_name: it.owner_name || '',
             }))
-          : [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '' }],
+          : [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '', apply_tax: true, apply_extra_charge: true, owner_friend_id: '', owner_name: '' }],
     });
     setModalOpen(true);
   };
 
-  // 8. 更新单行 Items Line（Unit Price 可选留空；填单价自动算 Total Price，也可直接填 Total Price）
+  // 8. 更新单行 Items Line（若下方设置了 Tax %，自动按 Unit Price × Qty × Tax % 联动计算每行 Tax 与 Total Price）
   const updateFormItem = (idx: number, key: keyof ExpenseLineItem, val: string) => {
     setForm((prev) => {
       const next = [...prev.items_line];
@@ -350,30 +374,121 @@ export default function ExpensesPage() {
       if (key === 'original_price') item.original_price = val;
       if (key === 'tax') item.tax = val;
       if (key === 'total_price') item.total_price = val;
+      if (key === 'owner_friend_id') {
+        item.owner_friend_id = val;
+        const found = friendRecords.find((f) => f.id === val);
+        item.owner_name = found ? found.friend_name : '';
+      }
 
       const qtyNum = Math.max(1, Number(item.quantity || 1));
-      const taxNum = Number(item.tax || 0);
+      const taxRateNum = Number(prev.tax_rate || 0);
+      const applyTax = item.apply_tax !== false;
       const hasUnit = String(item.unit_price ?? '').trim() !== '';
 
       if (key === 'total_price') {
         const totNum = Math.max(0, Number(val || 0));
-        item.original_price = Number((Math.max(0, totNum - taxNum) / qtyNum).toFixed(2));
+        const curTax = applyTax ? Number(item.tax || 0) : 0;
+        item.original_price = Number((Math.max(0, totNum - curTax) / qtyNum).toFixed(2));
       } else if (hasUnit) {
         const unitNum = Math.max(0, Number(item.unit_price || 0));
         item.original_price = unitNum;
-        item.total_price = Number((qtyNum * unitNum + taxNum).toFixed(2));
+        const lineSub = qtyNum * unitNum;
+        const effectiveTax = !applyTax
+          ? 0
+          : key === 'tax'
+          ? Math.max(0, Number(val || 0))
+          : taxRateNum > 0
+          ? Number(((lineSub * taxRateNum) / 100).toFixed(2))
+          : Number(item.tax || 0);
+        if (!applyTax) {
+          item.tax = 0;
+        } else if (key !== 'tax' && taxRateNum > 0) {
+          item.tax = effectiveTax;
+        }
+        item.total_price = Number((lineSub + effectiveTax).toFixed(2));
       } else if (String(item.total_price ?? '').trim() !== '') {
         const totNum = Math.max(0, Number(item.total_price || 0));
-        item.original_price = Number((Math.max(0, totNum - taxNum) / qtyNum).toFixed(2));
+        const curTax = applyTax ? Number(item.tax || 0) : 0;
+        item.original_price = Number((Math.max(0, totNum - curTax) / qtyNum).toFixed(2));
       } else {
         item.original_price = 0;
-        item.total_price = taxNum > 0 ? Number(taxNum.toFixed(2)) : '';
+        const curTax = applyTax ? Number(item.tax || 0) : 0;
+        item.total_price = curTax > 0 ? Number(curTax.toFixed(2)) : '';
       }
 
       next[idx] = item;
       return { ...prev, items_line: next };
     });
     if (formErrors.items_line) setFormErrors((p) => ({ ...p, items_line: '' }));
+  };
+
+  // 切换单行是否计入 Tax 或 Extra Charge（关闭 Tax 时立即清零该行税额，开启时按全局 Tax % 联动重算）
+  const toggleFormItemFlag = (idx: number, flag: 'apply_tax' | 'apply_extra_charge') => {
+    setForm((prev) => {
+      const next = [...prev.items_line];
+      const item = { ...next[idx] };
+      const nextVal = !(item[flag] !== false);
+      item[flag] = nextVal;
+
+      if (flag === 'apply_tax') {
+        const qtyNum = Math.max(1, Number(item.quantity || 1));
+        const hasUnit = String(item.unit_price ?? '').trim() !== '';
+        const unitNum = hasUnit ? Math.max(0, Number(item.unit_price || 0)) : Math.max(0, Number(item.original_price || 0));
+        const lineSub = qtyNum * unitNum;
+        const taxRateNum = Number(prev.tax_rate || 0);
+        if (!nextVal) {
+          item.tax = 0;
+          if (unitNum > 0) item.total_price = Number(lineSub.toFixed(2));
+        } else if (unitNum > 0) {
+          const lineTax = taxRateNum > 0 ? Number(((lineSub * taxRateNum) / 100).toFixed(2)) : 0;
+          item.tax = taxRateNum > 0 ? lineTax : '';
+          item.total_price = Number((lineSub + lineTax).toFixed(2));
+        }
+      }
+
+      next[idx] = item;
+      return { ...prev, items_line: next };
+    });
+  };
+
+  // 当底部 Tax (%) 变更时，自动联动刷新每一条开启 apply_tax 且有单价的明细行 Tax 与 Total Price
+  const handleTaxRateChange = (rateStr: string) => {
+    const rateNum = Math.max(0, Number(rateStr || 0));
+    setForm((prev) => {
+      const updatedLines = prev.items_line.map((it) => {
+        const qtyNum = Math.max(1, Number(it.quantity || 1));
+        const hasUnit = String(it.unit_price ?? '').trim() !== '';
+        const unitNum = hasUnit ? Math.max(0, Number(it.unit_price || 0)) : Math.max(0, Number(it.original_price || 0));
+        if (unitNum <= 0) return it;
+        const lineSub = qtyNum * unitNum;
+        if (it.apply_tax === false) {
+          return {
+            ...it,
+            tax: 0,
+            total_price: Number(lineSub.toFixed(2)),
+          };
+        }
+        const lineTax = rateStr === '' ? 0 : Number(((lineSub * rateNum) / 100).toFixed(2));
+        return {
+          ...it,
+          tax: rateStr === '' ? '' : lineTax,
+          total_price: Number((lineSub + lineTax).toFixed(2)),
+        };
+      });
+      const taxableSub =
+        updatedLines.some((it) => it.items_name.trim().length > 0)
+          ? updatedLines
+              .filter((it) => it.items_name.trim().length > 0 && it.apply_tax !== false)
+              .reduce((s, it) => s + Number(it.quantity || 1) * Number(it.original_price || 0), 0)
+          : Number(prev.original_total_price || 0);
+      return {
+        ...prev,
+        tax_rate: rateStr,
+        total_tax: rateStr === '' ? '0' : ((taxableSub * rateNum) / 100).toFixed(2),
+        items_line: updatedLines,
+      };
+    });
+    setFormErrors((p) => ({ ...p, total_tax: '' }));
   };
 
   const validItemsPreview = form.items_line.filter((it) => it.items_name.trim().length > 0);
@@ -385,52 +500,86 @@ export default function ExpensesPage() {
             .toFixed(2)
         )
       : Number(form.original_total_price || 0);
+  const taxableSubtotalPreview =
+    validItemsPreview.length > 0
+      ? Number(
+          validItemsPreview
+            .filter((it) => it.apply_tax !== false)
+            .reduce((s, it) => s + Number(it.quantity || 0) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
+      : computedOriginalTotal;
+  const extraChargeableSubtotalPreview =
+    validItemsPreview.length > 0
+      ? Number(
+          validItemsPreview
+            .filter((it) => it.apply_extra_charge !== false)
+            .reduce((s, it) => s + Number(it.quantity || 0) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
+      : computedOriginalTotal;
+  const hasAnyExtraItemPreview =
+    validItemsPreview.length === 0 || validItemsPreview.some((it) => it.apply_extra_charge !== false);
   const itemLineTaxTotal = Number(
-    validItemsPreview.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2)
+    validItemsPreview
+      .filter((it) => it.apply_tax !== false)
+      .reduce((s, it) => s + Number(it.tax || 0), 0)
+      .toFixed(2)
   );
-  const computedServiceCharge =
-    form.service_charge_rate !== ''
-      ? Number(((computedOriginalTotal * Number(form.service_charge_rate || 0)) / 100).toFixed(2))
-      : Number(form.service_charge || 0);
+  const computedExtraCharge = !hasAnyExtraItemPreview
+    ? 0
+    : form.extra_charge_type === 'percent'
+    ? Number(((extraChargeableSubtotalPreview * Number(form.extra_charge_value || 0)) / 100).toFixed(2))
+    : Number(Math.max(0, Number(form.extra_charge_value || 0)).toFixed(2));
   const computedTaxTotal =
-    form.tax_rate !== ''
+    validItemsPreview.length > 0
+      ? itemLineTaxTotal > 0
+        ? itemLineTaxTotal
+        : form.tax_rate !== ''
+        ? Number(((taxableSubtotalPreview * Number(form.tax_rate || 0)) / 100).toFixed(2))
+        : 0
+      : form.tax_rate !== ''
       ? Number(((computedOriginalTotal * Number(form.tax_rate || 0)) / 100).toFixed(2))
       : form.total_tax !== ''
       ? Number(form.total_tax || 0)
-      : itemLineTaxTotal;
-  const computedOtherCharges = Number(form.other_charges || 0);
+      : 0;
   const computedGrandTotal = Number(
-    (computedOriginalTotal + computedServiceCharge + computedTaxTotal + computedOtherCharges).toFixed(2)
+    (computedOriginalTotal + computedExtraCharge + computedTaxTotal).toFixed(2)
   );
 
-  // 9. 表单红框验证（Time 改为非必填）
+  // 9. 表单红框验证 + 白话文 Alert 提示（Time 改为非必填，任何不符合要求都弹窗明确告诉用户哪里要改）
   const validateExpenseForm = () => {
     const next: Record<string, string> = {};
-    if (!form.items_name.trim()) next.items_name = 'Items Name Is Required.';
-    if (!form.date) next.date = 'Date Is Required.';
-    if (!form.payment_method) next.payment_method = 'Payment Method Is Required.';
+    if (!form.items_name.trim()) next.items_name = 'Please enter a name for this expense (e.g. Lunch, Groceries).';
+    if (!form.date) next.date = 'Please pick a date for this expense.';
+    if (!form.payment_method) next.payment_method = 'Please select how you paid (Payment Method).';
 
     if (validItemsPreview.length === 0) {
       if (!form.original_total_price || Number(form.original_total_price) <= 0) {
-        next.original_total_price = 'Enter A Positive Original Total Price Or Add Line Items.';
+        next.original_total_price = 'Please enter a Subtotal greater than 0, or add at least one item in Items Line.';
       }
-      if (Number(form.total_tax || 0) < 0) next.total_tax = 'Tax Cannot Be Negative.';
+      if (Number(form.total_tax || 0) < 0) next.total_tax = 'Tax cannot be a negative number.';
     } else {
       const badRow = validItemsPreview.find(
         (it) => Number(it.quantity || 0) <= 0 || Number(it.original_price || 0) < 0 || Number(it.tax || 0) < 0
       );
       if (badRow) {
-        next.items_line = 'Each Line Item Must Have Quantity > 0 And Non-Negative Price/Tax.';
+        next.items_line = 'Every item in Items Line must have Qty at least 1, and Price / Tax cannot be negative.';
       }
     }
-    if (computedServiceCharge < 0) next.service_charge = 'Service Charge Cannot Be Negative.';
-    if (computedTaxTotal < 0) next.total_tax = 'Tax Cannot Be Negative.';
+    if (computedExtraCharge < 0) next.extra_charge = 'Extra Charge cannot be a negative number.';
+    if (computedTaxTotal < 0) next.total_tax = 'Tax cannot be a negative number.';
 
     setFormErrors(next);
-    return Object.keys(next).length === 0;
+    const messages = Object.values(next);
+    if (messages.length > 0) {
+      showError('Please Check Your Expense Form', messages.join(' '));
+      return false;
+    }
+    return true;
   };
 
-  // 10. 提交保存支出（发送小写字段至后端）
+  // 10. 提交保存支出（含 Extra Charge 与明细行归属好友自动分单）
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving || !validateExpenseForm()) return;
@@ -448,9 +597,9 @@ export default function ExpensesPage() {
         original_total_price: computedOriginalTotal,
         tax_rate: Number(form.tax_rate || 0),
         total_tax: computedTaxTotal,
-        service_charge_rate: Number(form.service_charge_rate || 0),
-        service_charge: computedServiceCharge,
-        other_charges: computedOtherCharges,
+        extra_charge_type: form.extra_charge_type,
+        extra_charge_value: Number(form.extra_charge_value || 0),
+        extra_charge_amount: computedExtraCharge,
         total_price: computedGrandTotal,
         notes: form.notes.trim(),
         document_image: form.document_image || '',
@@ -459,8 +608,12 @@ export default function ExpensesPage() {
           quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
           unit_price: String(it.unit_price ?? '').trim() !== '' ? Number(it.unit_price) : null,
           original_price: Number(it.original_price || 0),
-          tax: Number(it.tax || 0),
+          tax: it.apply_tax === false ? 0 : Number(it.tax || 0),
           total_price: Number(it.total_price || 0),
+          apply_tax: it.apply_tax !== false,
+          apply_extra_charge: it.apply_extra_charge !== false,
+          owner_friend_id: it.owner_friend_id || null,
+          owner_name: it.owner_name || '',
         })),
       };
 
@@ -658,6 +811,14 @@ export default function ExpensesPage() {
                 <Mic className="w-3.5 h-3.5" />
                 <span>Voice / WhatsApp Log</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setAutoModalOpen(true)}
+                className="btn-secondary py-2 text-xs"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>Set Auto Expense</span>
+              </button>
             </>
           }
         />
@@ -728,7 +889,16 @@ export default function ExpensesPage() {
                             {formatCurrency(exp.total_tax, exp.currency)}
                           </td>
                           <td className="px-4 py-3 text-right font-bold text-sm tabular-nums text-[#0F172A] whitespace-nowrap">
-                            <div>{formatCurrency(exp.total_price, exp.currency)}</div>
+                            {Number(exp.tagged_total || 0) > 0 ? (
+                              <>
+                                <div>{formatCurrency(exp.net_my_expense ?? exp.total_price, exp.currency)}</div>
+                                <div className="text-[10px] font-medium text-[#64748B]">
+                                  My Share (Bill: {formatCurrency(exp.total_price, exp.currency)})
+                                </div>
+                              </>
+                            ) : (
+                              <div>{formatCurrency(exp.total_price, exp.currency)}</div>
+                            )}
                             {exp.currency !== 'MYR' && exp.base_amount_myr ? (
                               <div className="text-[10px] font-medium text-[#64748B]">
                                 ≈ RM {Number(exp.base_amount_myr).toFixed(2)}
@@ -808,7 +978,10 @@ export default function ExpensesPage() {
       >
         {viewExpense && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
+            {/* Section 1: Expense Overview */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">1. Expense Overview</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#1E293B]">
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Item Name</span>
                 <span className="font-bold text-[#0F172A]">{formatLabel(viewExpense.items_name)}</span>
@@ -859,12 +1032,13 @@ export default function ExpensesPage() {
                 <span className="text-[#64748B]">Updated At</span>
                 <span className="tabular-nums">{viewExpense.updated_at ? formatDateTime(viewExpense.updated_at) : '—'}</span>
               </div>
+              </div>
             </div>
 
-            {/* 单据图片展示框（含 View 大图与 Download 按钮） */}
+            {/* Section 2: Document Image */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-[#0F172A]">Document Image</div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">2. Document Image</div>
                 {viewExpense.document_image && (
                   <div className="flex items-center gap-2">
                     <button
@@ -914,16 +1088,17 @@ export default function ExpensesPage() {
               </div>
             </div>
 
-            {/* 完整分组 Notes 展示框 */}
+            {/* Section 3: Notes */}
             <div className="space-y-2">
-              <div className="font-bold text-[#0F172A]">Notes</div>
-              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#0F172A] whitespace-pre-wrap break-words leading-relaxed">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">3. Notes</div>
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] whitespace-pre-wrap break-words leading-relaxed">
                 {viewExpense.notes ? viewExpense.notes : '—'}
               </div>
             </div>
 
+            {/* Section 4: Items Line */}
             <div className="space-y-2">
-              <div className="font-bold text-[#0F172A]">Items Line</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">4. Items Line</div>
               {viewExpense.items_line.length === 0 ? (
                 <p className="text-[#64748B]">No Line Items Attached.</p>
               ) : (
@@ -943,7 +1118,34 @@ export default function ExpensesPage() {
                       {viewExpense.items_line.map((it, idx) => (
                         <tr key={it.id || idx}>
                           <td className="px-3 py-2 font-mono text-[#64748B] tabular-nums whitespace-nowrap">{idx + 1}</td>
-                          <td className="px-3 py-2 font-medium text-[#0F172A]">{formatLabel(it.items_name)}</td>
+                          <td className="px-3 py-2 font-medium text-[#0F172A]">
+                            <div>{formatLabel(it.items_name)}</div>
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  it.apply_tax === false
+                                    ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                    : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                }`}
+                              >
+                                {it.apply_tax === false ? 'No Tax' : 'Tax ON'}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  it.apply_extra_charge === false
+                                    ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                    : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
+                                }`}
+                              >
+                                {it.apply_extra_charge === false ? 'No Extra' : 'Extra ON'}
+                              </span>
+                              {it.owner_name && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                  Split: {formatLabel(it.owner_name)}
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-3 py-2 text-right tabular-nums">{it.quantity}</td>
                           <td className="px-3 py-2 text-right tabular-nums">
                             {it.unit_price !== null && it.unit_price !== undefined
@@ -964,46 +1166,92 @@ export default function ExpensesPage() {
               )}
             </div>
 
-            <div className="space-y-1.5 pt-2 border-t border-[#E5E7EB]">
-              <div className="flex justify-between text-[#475569]">
-                <span>Original Total Price</span>
-                <span className="tabular-nums font-semibold">
-                  {formatCurrency(viewExpense.original_total_price, viewExpense.currency)}
-                </span>
-              </div>
-              {Number(viewExpense.service_charge || 0) > 0 && (
-                <div className="flex justify-between text-[#475569]">
+            {/* Section 5: Bill Summary */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">5. Bill Summary</div>
+              <div className="space-y-1.5 p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E5E7EB] dark:border-[#1E293B]">
+                <div className="flex justify-between text-[#475569] dark:text-[#CBD5E1]">
+                  <span>Original Total Price</span>
+                  <span className="tabular-nums font-semibold">
+                    {formatCurrency(viewExpense.original_total_price, viewExpense.currency)}
+                  </span>
+                </div>
+                {Number(viewExpense.extra_charge_amount || 0) > 0 && (
+                  <div className="flex justify-between text-[#475569] dark:text-[#CBD5E1]">
+                    <span>
+                      Extra Charge
+                      {viewExpense.extra_charge_type === 'percent' && Number(viewExpense.extra_charge_value || 0) > 0
+                        ? ` (${viewExpense.extra_charge_value}%)`
+                        : ''}
+                    </span>
+                    <span className="tabular-nums font-semibold">
+                      {formatCurrency(viewExpense.extra_charge_amount || 0, viewExpense.currency)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between text-[#475569] dark:text-[#CBD5E1]">
                   <span>
-                    Service Charge{Number(viewExpense.service_charge_rate || 0) > 0 ? ` (${viewExpense.service_charge_rate}%)` : ''}
+                    Total Tax{Number(viewExpense.tax_rate || 0) > 0 ? ` (${viewExpense.tax_rate}%)` : ''}
                   </span>
                   <span className="tabular-nums font-semibold">
-                    {formatCurrency(viewExpense.service_charge || 0, viewExpense.currency)}
+                    {formatCurrency(viewExpense.total_tax, viewExpense.currency)}
                   </span>
                 </div>
-              )}
-              <div className="flex justify-between text-[#475569]">
-                <span>
-                  Total Tax{Number(viewExpense.tax_rate || 0) > 0 ? ` (${viewExpense.tax_rate}%)` : ''}
-                </span>
-                <span className="tabular-nums font-semibold">
-                  {formatCurrency(viewExpense.total_tax, viewExpense.currency)}
-                </span>
-              </div>
-              {Number(viewExpense.other_charges || 0) !== 0 && (
-                <div className="flex justify-between text-[#475569]">
-                  <span>Other Charges / Rounding</span>
-                  <span className="tabular-nums font-semibold">
-                    {formatCurrency(viewExpense.other_charges || 0, viewExpense.currency)}
+                <div className="flex justify-between text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC] pt-1.5 border-t border-[#E5E7EB] dark:border-[#1E293B]">
+                  <span>Bill Total Price</span>
+                  <span className="tabular-nums">
+                    {formatCurrency(viewExpense.total_price, viewExpense.currency)}
                   </span>
                 </div>
-              )}
-              <div className="flex justify-between text-sm font-bold text-[#0F172A] pt-1">
-                <span>Total Price</span>
-                <span className="tabular-nums">
-                  {formatCurrency(viewExpense.total_price, viewExpense.currency)}
-                </span>
               </div>
             </div>
+
+            {/* Section 6: Friend Splits & Net Share（整齐分节展示，不在主表堆叠） */}
+            {(viewExpense.tagged_splits || []).length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  6. Friend Splits &amp; My Net Share
+                </div>
+                <div className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 space-y-2">
+                  {(viewExpense.tagged_splits || []).map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs pb-1.5 border-b border-indigo-100 dark:border-indigo-900/50 last:border-b-0 last:pb-0"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                          {formatLabel(sp.friend_name)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            String(sp.status).toLowerCase() === 'paid'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {String(sp.status).toLowerCase() === 'paid' ? 'Paid' : 'Pending'}
+                        </span>
+                      </div>
+                      <span className="tabular-nums font-bold text-[#334155] dark:text-[#E2E8F0]">
+                        − {formatCurrency(sp.total_price, viewExpense.currency)}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between text-xs text-[#64748B] pt-1 border-t border-dashed border-indigo-200 dark:border-indigo-800">
+                    <span>Total Split To Friends</span>
+                    <span className="tabular-nums font-semibold">
+                      {formatCurrency(viewExpense.tagged_total || 0, viewExpense.currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    <span>My Net Share</span>
+                    <span className="tabular-nums">
+                      {formatCurrency(viewExpense.net_my_expense ?? viewExpense.total_price, viewExpense.currency)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <button
@@ -1318,11 +1566,11 @@ export default function ExpensesPage() {
             </div>
           </div>
 
-          {/* Items Line 编辑区域 */}
-          <div className="space-y-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
+          {/* Items Line 编辑区域（修复 Qty 宽度防裁切 + 支持每行直接指派归属人实现创建即分单 + Tax % 自动联动） */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800/60">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-[#0F172A]">
-                Items Line (Items Name · Quantity · Original Price · Tax · Total Price)
+              <span className="font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                Items Line (Name · Qty · Unit Price · Tax · Total · Belongs To)
               </span>
               <button
                 type="button"
@@ -1331,7 +1579,7 @@ export default function ExpensesPage() {
                     ...p,
                     items_line: [
                       ...p.items_line,
-                      { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
+                      { items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '', apply_tax: true, apply_extra_charge: true, owner_friend_id: '', owner_name: '' },
                     ],
                   }))
                 }
@@ -1342,68 +1590,88 @@ export default function ExpensesPage() {
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {form.items_line.map((it, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
-                  <div className="col-span-12 sm:col-span-4">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Items Name</label>
-                    <input
-                      type="text"
-                      value={it.items_name}
-                      onChange={(e) => updateFormItem(idx, 'items_name', e.target.value)}
-                      placeholder="Item Name"
-                      className="ledger-input py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="col-span-4 sm:col-span-1">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Qty</label>
-                    <input
-                      type="number"
-                      step="1"
-                      min="1"
-                      placeholder="1"
-                      value={it.quantity}
-                      onChange={(e) => updateFormItem(idx, 'quantity', e.target.value)}
-                      className="ledger-input py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div className="col-span-4 sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Unit Price</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="Optional"
-                      value={it.unit_price ?? ''}
-                      onChange={(e) => updateFormItem(idx, 'unit_price', e.target.value)}
-                      className="ledger-input py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div className="col-span-4 sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Tax</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="Optional"
-                      value={it.tax}
-                      onChange={(e) => updateFormItem(idx, 'tax', e.target.value)}
-                      className="ledger-input py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div className="col-span-10 sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Total Price</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="0.00"
-                      value={it.total_price}
-                      onChange={(e) => updateFormItem(idx, 'total_price', e.target.value)}
-                      className="ledger-input py-1.5 text-xs font-bold tabular-nums"
-                    />
-                  </div>
-                  <div className="col-span-2 sm:col-span-1 flex justify-end pt-3">
+                <div key={idx} className="bg-white dark:bg-[#0F172A] p-3 rounded-lg border border-indigo-100 dark:border-indigo-900/60 space-y-2">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[160px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Items Name</label>
+                      <input
+                        type="text"
+                        value={it.items_name}
+                        onChange={(e) => updateFormItem(idx, 'items_name', e.target.value)}
+                        placeholder="e.g. Food A"
+                        className="ledger-input py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="w-20 min-w-[76px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Qty</label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        placeholder="1"
+                        value={it.quantity}
+                        onChange={(e) => updateFormItem(idx, 'quantity', e.target.value)}
+                        className="ledger-input py-1.5 text-xs tabular-nums text-center"
+                      />
+                    </div>
+                    <div className="w-28 min-w-[100px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Unit Price</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Optional"
+                        value={it.unit_price ?? ''}
+                        onChange={(e) => updateFormItem(idx, 'unit_price', e.target.value)}
+                        className="ledger-input py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="w-24 min-w-[88px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">
+                        Tax {it.apply_tax === false ? '(OFF)' : Number(form.tax_rate || 0) > 0 ? `(${form.tax_rate}%)` : ''}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={it.apply_tax === false}
+                        placeholder={it.apply_tax === false ? '0.00' : 'Auto'}
+                        value={it.apply_tax === false ? '0' : it.tax}
+                        onChange={(e) => updateFormItem(idx, 'tax', e.target.value)}
+                        className={`ledger-input py-1.5 text-xs tabular-nums ${
+                          it.apply_tax === false ? 'opacity-50 cursor-not-allowed' : ''
+                        }`}
+                      />
+                    </div>
+                    <div className="w-28 min-w-[104px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Total Price</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="0.00"
+                        value={it.total_price}
+                        onChange={(e) => updateFormItem(idx, 'total_price', e.target.value)}
+                        className="ledger-input py-1.5 text-xs font-bold tabular-nums"
+                      />
+                    </div>
+                    <div className="w-36 min-w-[130px]">
+                      <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Belongs To (Split)</label>
+                      <select
+                        value={it.owner_friend_id || ''}
+                        onChange={(e) => updateFormItem(idx, 'owner_friend_id', e.target.value)}
+                        className="ledger-input py-1.5 text-xs"
+                      >
+                        <option value="">Me (Self)</option>
+                        {friendRecords.map((fr) => (
+                          <option key={fr.id} value={fr.id}>
+                            Friend: {fr.friend_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     {form.items_line.length > 1 && (
                       <button
                         type="button"
@@ -1413,12 +1681,81 @@ export default function ExpensesPage() {
                             items_line: p.items_line.filter((_, i) => i !== idx),
                           }))
                         }
-                        className="p-1.5 rounded-lg text-[#DC2626] hover:bg-[#FEF2F2]"
+                        className="p-2 rounded-lg text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-rose-950/40 shrink-0"
                         title="Remove Item"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
+                  </div>
+
+                  {/* 单行 Tax 与 Extra Charge 开关（决定该物品是否计入税费与额外费用） */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-dashed border-indigo-100 dark:border-indigo-900/50">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={it.apply_tax !== false}
+                      onClick={() => toggleFormItemFlag(idx, 'apply_tax')}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                        it.apply_tax !== false
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                          it.apply_tax !== false ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${
+                            it.apply_tax !== false ? 'translate-x-3' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                      <span>
+                        Tax {it.apply_tax !== false ? 'ON' : 'OFF'}
+                        {it.apply_tax !== false && Number(it.tax || 0) > 0
+                          ? ` (+${formatCurrency(Number(it.tax), cur)})`
+                          : ''}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={it.apply_extra_charge !== false}
+                      onClick={() => toggleFormItemFlag(idx, 'apply_extra_charge')}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                        it.apply_extra_charge !== false
+                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
+                          : 'bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                          it.apply_extra_charge !== false ? 'bg-indigo-500' : 'bg-slate-400 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${
+                            it.apply_extra_charge !== false ? 'translate-x-3' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                      <span>
+                        Extra Charge {it.apply_extra_charge !== false ? 'ON' : 'OFF'}
+                        {it.apply_extra_charge !== false &&
+                        form.extra_charge_type === 'percent' &&
+                        Number(form.extra_charge_value || 0) > 0 &&
+                        Number(it.original_price || 0) > 0
+                          ? ` (+${formatCurrency(
+                              (Number(it.quantity || 1) * Number(it.original_price || 0) * Number(form.extra_charge_value || 0)) / 100,
+                              cur
+                            )})`
+                          : ''}
+                      </span>
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1426,11 +1763,11 @@ export default function ExpensesPage() {
             {formErrors.items_line && <span className="field-error-text">{formErrors.items_line}</span>}
           </div>
 
-          {/* 整单汇总与自动税率/服务费/其他费用计算器（无论是否有明细行，均支持自由调整 Tax %、Service Charge % 与 Other Charges） */}
+          {/* 整单汇总：Subtotal + Extra Charge（支持 % 或固定金额如 RM 1 外卖费）+ Tax（% 自动联动明细行） */}
           <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-semibold text-[#334155] mb-1">
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
                   Subtotal ({cur}) {validItemsPreview.length === 0 ? '*' : '(From Items)'}
                 </label>
                 {validItemsPreview.length === 0 ? (
@@ -1448,9 +1785,6 @@ export default function ExpensesPage() {
                           original_total_price: val,
                           ...(Number(p.tax_rate || 0) > 0
                             ? { total_tax: ((sub * Number(p.tax_rate)) / 100).toFixed(2) }
-                            : {}),
-                          ...(Number(p.service_charge_rate || 0) > 0
-                            ? { service_charge: ((sub * Number(p.service_charge_rate)) / 100).toFixed(2) }
                             : {}),
                         }));
                         setFormErrors((p) => ({ ...p, original_total_price: '' }));
@@ -1472,33 +1806,43 @@ export default function ExpensesPage() {
               </div>
 
               <div>
-                <label className="block font-semibold text-[#334155] mb-1">Service Charge (%)</label>
-                <div className="relative">
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  Extra Charge <span className="font-normal text-[#64748B]">(Service / Delivery)</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={form.extra_charge_type}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, extra_charge_type: e.target.value as 'percent' | 'fixed' }))
+                    }
+                    className="ledger-input py-2 text-xs w-24 shrink-0"
+                  >
+                    <option value="fixed">{cur}</option>
+                    <option value="percent">%</option>
+                  </select>
                   <input
                     type="number"
-                    step="0.1"
+                    step="0.01"
                     min="0"
                     placeholder="0"
-                    value={form.service_charge_rate}
+                    value={form.extra_charge_value}
                     onChange={(e) => {
-                      const rate = e.target.value;
-                      const amt = rate === '' ? '0' : ((computedOriginalTotal * Number(rate || 0)) / 100).toFixed(2);
-                      setForm((p) => ({ ...p, service_charge_rate: rate, service_charge: amt }));
-                      setFormErrors((p) => ({ ...p, service_charge: '' }));
+                      setForm((p) => ({ ...p, extra_charge_value: e.target.value }));
+                      setFormErrors((p) => ({ ...p, extra_charge: '' }));
                     }}
-                    className={`ledger-input pr-7 tabular-nums text-xs ${formErrors.service_charge ? 'ledger-input-error' : ''}`}
-                    title="Service Charge %"
+                    className={`ledger-input tabular-nums text-xs flex-1 ${formErrors.extra_charge ? 'ledger-input-error' : ''}`}
                   />
-                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#64748B] pointer-events-none">%</span>
                 </div>
                 <div className="text-[10px] text-[#64748B] mt-1 tabular-nums">
-                  = {formatCurrency(computedServiceCharge, cur)}
+                  = {formatCurrency(computedExtraCharge, cur)}
                 </div>
-                {formErrors.service_charge && <span className="field-error-text">{formErrors.service_charge}</span>}
+                {formErrors.extra_charge && <span className="field-error-text">{formErrors.extra_charge}</span>}
               </div>
 
               <div>
-                <label className="block font-semibold text-[#334155] mb-1">Tax (%)</label>
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  Tax (%) <span className="font-normal text-[#64748B]">(Auto-fills items)</span>
+                </label>
                 <div className="relative">
                   <input
                     type="number"
@@ -1506,12 +1850,7 @@ export default function ExpensesPage() {
                     min="0"
                     placeholder="0"
                     value={form.tax_rate}
-                    onChange={(e) => {
-                      const rate = e.target.value;
-                      const amt = rate === '' ? '0' : ((computedOriginalTotal * Number(rate || 0)) / 100).toFixed(2);
-                      setForm((p) => ({ ...p, tax_rate: rate, total_tax: amt }));
-                      setFormErrors((p) => ({ ...p, total_tax: '' }));
-                    }}
+                    onChange={(e) => handleTaxRateChange(e.target.value)}
                     className={`ledger-input pr-7 tabular-nums text-xs ${formErrors.total_tax ? 'ledger-input-error' : ''}`}
                     title="Tax %"
                   />
@@ -1522,29 +1861,13 @@ export default function ExpensesPage() {
                 </div>
                 {formErrors.total_tax && <span className="field-error-text">{formErrors.total_tax}</span>}
               </div>
-
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">Other / Rounding ({cur})</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={form.other_charges}
-                  onChange={(e) => setForm((p) => ({ ...p, other_charges: e.target.value }))}
-                  className="ledger-input tabular-nums text-xs"
-                  title="Packaging, Delivery, Or Rounding (+/-)"
-                />
-              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#1E293B] text-xs">
               <div className="flex flex-wrap gap-3 text-[#64748B]">
                 <span>Subtotal: <strong className="tabular-nums">{formatCurrency(computedOriginalTotal, cur)}</strong></span>
-                <span>Service: <strong className="tabular-nums">{formatCurrency(computedServiceCharge, cur)}</strong></span>
+                <span>Extra Charge: <strong className="tabular-nums">{formatCurrency(computedExtraCharge, cur)}</strong></span>
                 <span>Tax: <strong className="tabular-nums">{formatCurrency(computedTaxTotal, cur)}</strong></span>
-                {computedOtherCharges !== 0 && (
-                  <span>Other: <strong className="tabular-nums">{formatCurrency(computedOtherCharges, cur)}</strong></span>
-                )}
               </div>
               <div className="text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
                 Total Price: <span className="tabular-nums">{formatCurrency(computedGrandTotal, cur)}</span>
@@ -1680,16 +2003,15 @@ export default function ExpensesPage() {
             original_total_price: String(parsed.original_total_price || parsed.total_price || ''),
             tax_rate: '',
             total_tax: '0',
-            service_charge_rate: '',
-            service_charge: '',
-            other_charges: '',
+            extra_charge_type: 'fixed',
+            extra_charge_value: '',
             total_price: String(parsed.total_price || ''),
             notes: parsed.notes || '',
             document_image: '',
             items_line:
               Array.isArray(parsed.items_line) && parsed.items_line.length > 0
-                ? parsed.items_line.map((it: any) => ({ ...it, items_name: formatLabel(it.items_name) }))
-                : [{ items_name: formatLabel(parsed.items_name), quantity: 1, original_price: parsed.total_price || 0, tax: 0, total_price: parsed.total_price || 0 }],
+                ? parsed.items_line.map((it: any) => ({ ...it, items_name: formatLabel(it.items_name), apply_tax: true, apply_extra_charge: true }))
+                : [{ items_name: formatLabel(parsed.items_name), quantity: 1, original_price: parsed.total_price || 0, tax: 0, total_price: parsed.total_price || 0, apply_tax: true, apply_extra_charge: true }],
           });
           setModalOpen(true);
         }}
@@ -1704,6 +2026,16 @@ export default function ExpensesPage() {
         onClose={() => setScanModalOpen(false)}
         onQuotaUpdated={refreshUser}
         onSubmitted={async () => {
+          await loadExpenses(false);
+          await refreshNotificationCount();
+        }}
+      />
+
+      <AutoScheduleModal
+        open={autoModalOpen}
+        onClose={() => setAutoModalOpen(false)}
+        moduleType="expense"
+        onChanged={async () => {
           await loadExpenses(false);
           await refreshNotificationCount();
         }}

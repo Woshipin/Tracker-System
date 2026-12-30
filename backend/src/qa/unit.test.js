@@ -56,15 +56,14 @@ test('Unit 3: Expense 规范化自动转小写并准确计算 Items Line 合计'
   assert.equal(payload.total_price, 74.2);
 });
 
-test('Unit 4: Income 规范化支持多产品销售明细行自动汇总与全小写存储', () => {
+test('Unit 4: Income 规范化准确汇总金额、税额与全小写存储', () => {
   const payload = normalizeIncomePayload({
     income_name: 'Online Product Batch Sale',
     category: 'Sales',
     reference: 'ORD-2026-888',
-    items_line: [
-      { items_name: 'Wireless Mouse', quantity: 3, original_price: 80, tax: 14.4 },
-      { items_name: 'USB Hub', quantity: 1, original_price: 120, tax: 7.2 },
-    ],
+    original_total_price: 360,
+    total_tax: 21.6,
+    total_amount: 381.6,
   });
 
   assert.equal(payload.income_name, 'online product batch sale');

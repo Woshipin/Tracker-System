@@ -30,7 +30,6 @@ async function clearAllDatabaseData() {
         expense_splits,
         expense_items,
         expense_record,
-        income_items,
         income_records,
         friend_records,
         notifications,

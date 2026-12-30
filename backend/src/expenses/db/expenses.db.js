@@ -152,38 +152,207 @@ async function listUserExpenses(
   }
 
   const ids = expenses.map((e) => e.id);
-  const { rows: items } = await pool.query(
-    'SELECT * FROM expense_items WHERE expense_id = ANY($1::uuid[]) ORDER BY created_at ASC',
-    [ids]
-  );
+  const [{ rows: items }, { rows: splits }] = await Promise.all([
+    pool.query('SELECT * FROM expense_items WHERE expense_id = ANY($1::uuid[]) ORDER BY created_at ASC', [ids]),
+    pool.query(
+      `SELECT id, expense_id, friend_record_id, friend_name, total_price, status, split_mode
+       FROM expense_splits
+       WHERE expense_id = ANY($1::uuid[]) AND owner_user_id = $2
+       ORDER BY created_at ASC`,
+      [ids, userId]
+    ),
+  ]);
 
   const itemsByExp = new Map();
   for (const it of items) {
     if (!itemsByExp.has(it.expense_id)) itemsByExp.set(it.expense_id, []);
     itemsByExp.get(it.expense_id).push(it);
   }
+  const splitsByExp = new Map();
+  for (const sp of splits) {
+    if (!splitsByExp.has(sp.expense_id)) splitsByExp.set(sp.expense_id, []);
+    splitsByExp.get(sp.expense_id).push({
+      id: sp.id,
+      friend_record_id: sp.friend_record_id,
+      friend_name: sp.friend_name,
+      total_price: Number(sp.total_price || 0),
+      status: sp.status,
+      split_mode: sp.split_mode,
+    });
+  }
 
   return {
-    rows: expenses.map((e) => ({ ...e, items_line: itemsByExp.get(e.id) || [] })),
+    rows: expenses.map((e) => ({
+      ...e,
+      items_line: itemsByExp.get(e.id) || [],
+      tagged_splits: splitsByExp.get(e.id) || [],
+    })),
     pagination,
   };
 }
 
-// 2. 按 UUID 查询单条支出（带归属权保护）
+// 2. 按 UUID 查询单条支出（带归属权保护与已分账好友列表）
 async function getExpenseById(expenseId, userId) {
   const { rows } = await pool.query(
     'SELECT * FROM expense_record WHERE id = $1 AND user_id = $2 LIMIT 1',
     [expenseId, userId]
   );
   if (!rows[0]) return null;
-  const { rows: items } = await pool.query(
-    'SELECT * FROM expense_items WHERE expense_id = $1 ORDER BY created_at ASC',
-    [expenseId]
-  );
-  return { ...rows[0], items_line: items };
+  const [{ rows: items }, { rows: splits }] = await Promise.all([
+    pool.query('SELECT * FROM expense_items WHERE expense_id = $1 ORDER BY created_at ASC', [expenseId]),
+    pool.query(
+      `SELECT id, expense_id, friend_record_id, friend_name, total_price, status, split_mode
+       FROM expense_splits WHERE expense_id = $1 AND owner_user_id = $2 ORDER BY created_at ASC`,
+      [expenseId, userId]
+    ),
+  ]);
+  return {
+    ...rows[0],
+    items_line: items,
+    tagged_splits: splits.map((sp) => ({
+      id: sp.id,
+      friend_record_id: sp.friend_record_id,
+      friend_name: sp.friend_name,
+      total_price: Number(sp.total_price || 0),
+      status: sp.status,
+      split_mode: sp.split_mode,
+    })),
+  };
 }
 
-// 3. 事务新增支出主表与明细行
+// 2b. 根据明细行指定的归属好友自动生成或同步 expense_splits（支持创建时直接按行分单！）
+async function syncItemOwnerSplits(client, userId, expense, savedItems) {
+  const friendItemsMap = new Map();
+  for (const it of savedItems) {
+    if (!it.owner_friend_id && !it.owner_name) continue;
+    const key = it.owner_friend_id || `name:${it.owner_name.toLowerCase()}`;
+    if (!friendItemsMap.has(key)) {
+      friendItemsMap.set(key, {
+        friend_record_id: it.owner_friend_id || null,
+        friend_name: it.owner_name || '',
+        items: [],
+      });
+    }
+    friendItemsMap.get(key).items.push(it);
+  }
+  if (friendItemsMap.size === 0) return;
+
+  // 若是编辑更新，先清理此前由明细行自动生成的未付款分账，重新精准生成
+  await client.query(
+    `DELETE FROM expense_splits WHERE expense_id = $1 AND owner_user_id = $2 AND split_mode = 'items' AND LOWER(status) = 'unpaid'`,
+    [expense.id, userId]
+  );
+
+  const crypto = require('crypto');
+  const extraChargeableAll = savedItems
+    .filter((x) => x.apply_extra_charge !== false)
+    .reduce((s, x) => s + Number(x.quantity || 1) * Number(x.original_price || 0), 0);
+  const extraAmtAll = Number(expense.extra_charge_amount || 0);
+
+  for (const grp of friendItemsMap.values()) {
+    let friendName = grp.friend_name;
+    let friendUserId = null;
+    if (grp.friend_record_id) {
+      const fRes = await client.query(
+        'SELECT friend_name, linked_user_id FROM friend_records WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [grp.friend_record_id, userId]
+      );
+      if (fRes.rows[0]) {
+        friendName = fRes.rows[0].friend_name || friendName;
+        friendUserId = fRes.rows[0].linked_user_id || null;
+      }
+    }
+    if (!friendName) continue;
+
+    const origSum = Number(grp.items.reduce((s, x) => s + Number(x.quantity || 1) * Number(x.original_price || 0), 0).toFixed(2));
+    const extraOrigSum = grp.items
+      .filter((x) => x.apply_extra_charge !== false)
+      .reduce((s, x) => s + Number(x.quantity || 1) * Number(x.original_price || 0), 0);
+    const taxSum = Number(grp.items.reduce((s, x) => s + Number(x.tax || 0), 0).toFixed(2));
+    const extraShare =
+      extraAmtAll > 0 && extraChargeableAll > 0 && extraOrigSum > 0
+        ? Number(((extraOrigSum / extraChargeableAll) * extraAmtAll).toFixed(2))
+        : 0;
+    const totalSum = Number((origSum + taxSum + extraShare).toFixed(2));
+    const shareToken = crypto.randomBytes(16).toString('hex');
+
+    // 生成好友分账后同步通知：账单发起人（自己）和被分账的好友各收到一条记录（好友端无 Mark Paid 权限）
+    const { rows: ownerRows } = await client.query('SELECT full_name FROM users WHERE id = $1 LIMIT 1', [userId]);
+    const ownerFullName = ownerRows[0]?.full_name || 'Your Friend';
+    let resolvedFriendUserId = friendUserId;
+    if (!resolvedFriendUserId && grp.friend_record_id) {
+      const emRes = await client.query(
+        'SELECT u.id FROM friend_records f INNER JOIN users u ON LOWER(u.email) = LOWER(f.email) WHERE f.id = $1 AND f.email <> \'\' LIMIT 1',
+        [grp.friend_record_id]
+      );
+      if (emRes.rows[0]) resolvedFriendUserId = emRes.rows[0].id;
+    }
+
+    const splitRes = await client.query(
+      `INSERT INTO expense_splits (
+         expense_id, owner_user_id, friend_user_id, friend_record_id,
+         friend_name, items_name, category, payment_date, payment_time,
+         original_total_price, total_tax, total_price,
+         unsplit_original_total_price, unsplit_total_tax, unsplit_total_price, split_divisor,
+         payment_method, status, split_mode, items_line, currency, payment_note, share_token
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'unpaid','items',$18,$19,$20,$21)
+       RETURNING id`,
+      [
+        expense.id,
+        userId,
+        resolvedFriendUserId,
+        grp.friend_record_id,
+        friendName.toLowerCase(),
+        expense.item_name || grp.items[0].item_name,
+        expense.category,
+        expense.date,
+        expense.time || '',
+        origSum,
+        taxSum,
+        totalSum,
+        origSum,
+        taxSum,
+        totalSum,
+        1,
+        expense.payment_method,
+        JSON.stringify(grp.items),
+        expense.currency || 'MYR',
+        extraShare > 0 ? `Includes proportional extra charge (${extraShare.toFixed(2)})` : '',
+        shareToken,
+      ]
+    );
+    const createdSplitId = splitRes.rows[0]?.id || '';
+
+    // 1) 给自己（收钱人）留存一条分账通知记录
+    await client.query(
+      `INSERT INTO notifications (user_id, type, title, message, related_id)
+       VALUES ($1, 'split_created', $2, $3, $4)`,
+      [
+        userId,
+        `Split Created With ${friendName}`,
+        `You assigned ${expense.currency || 'MYR'} ${totalSum.toFixed(2)} to ${friendName} for "${expense.item_name || grp.items[0].item_name}".`,
+        String(createdSplitId),
+      ]
+    );
+
+    // 2) 若好友是系统注册用户，给好友发送被分账通知（仅通知查看，不可点击 Mark Paid）
+    if (resolvedFriendUserId && resolvedFriendUserId !== userId) {
+      await client.query(
+        `INSERT INTO notifications (user_id, type, title, message, related_id)
+         VALUES ($1, 'split_tagged', $2, $3, $4)`,
+        [
+          resolvedFriendUserId,
+          `Tagged To Pay By ${ownerFullName}`,
+          `${ownerFullName} split ${expense.currency || 'MYR'} ${totalSum.toFixed(2)} to you for "${expense.item_name || grp.items[0].item_name}". Please pay ${ownerFullName} so they can mark it as paid.`,
+          String(createdSplitId),
+        ]
+      );
+    }
+  }
+}
+
+// 3. 事务新增支出主表与明细行（含直接按行分单）
 async function createExpenseWithItems(userId, data) {
   const client = await pool.connect();
   try {
@@ -193,7 +362,7 @@ async function createExpenseWithItems(userId, data) {
       `INSERT INTO expense_record (
          user_id, item_name, category, payment_method, date, time,
          currency, tax_relief_category, original_total_price, tax_rate, total_tax,
-         service_charge_rate, service_charge, other_charges, total_price,
+         extra_charge_type, extra_charge_value, extra_charge_amount, total_price,
          notes, document_image, entry_source, exchange_rate, base_amount_myr
        )
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
@@ -210,9 +379,9 @@ async function createExpenseWithItems(userId, data) {
         data.original_total_price,
         Number(data.tax_rate || 0),
         data.total_tax,
-        Number(data.service_charge_rate || 0),
-        Number(data.service_charge || 0),
-        Number(data.other_charges || 0),
+        data.extra_charge_type || 'fixed',
+        Number(data.extra_charge_value || 0),
+        Number(data.extra_charge_amount || 0),
         data.total_price,
         data.notes || '',
         data.document_image || '',
@@ -226,8 +395,8 @@ async function createExpenseWithItems(userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price, apply_tax, apply_extra_charge, owner_friend_id, owner_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          RETURNING *`,
         [
           expense.id,
@@ -237,10 +406,16 @@ async function createExpenseWithItems(userId, data) {
           it.original_price,
           it.tax,
           it.total_price,
+          it.apply_tax !== undefined ? Boolean(it.apply_tax) : true,
+          it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true,
+          it.owner_friend_id || null,
+          it.owner_name || '',
         ]
       );
       savedItems.push(itRes.rows[0]);
     }
+
+    await syncItemOwnerSplits(client, userId, expense, savedItems);
 
     await client.query('COMMIT');
     await invalidateExpenseLayerCaches(userId);
@@ -279,9 +454,9 @@ async function updateExpenseWithItems(expenseId, userId, data) {
            original_total_price = $8,
            tax_rate = $9,
            total_tax = $10,
-           service_charge_rate = $11,
-           service_charge = $12,
-           other_charges = $13,
+           extra_charge_type = $11,
+           extra_charge_value = $12,
+           extra_charge_amount = $13,
            total_price = $14,
            notes = $15,
            document_image = $16,
@@ -302,9 +477,9 @@ async function updateExpenseWithItems(expenseId, userId, data) {
         data.original_total_price,
         Number(data.tax_rate || 0),
         data.total_tax,
-        Number(data.service_charge_rate || 0),
-        Number(data.service_charge || 0),
-        Number(data.other_charges || 0),
+        data.extra_charge_type || 'fixed',
+        Number(data.extra_charge_value || 0),
+        Number(data.extra_charge_amount || 0),
         data.total_price,
         data.notes ?? existing.rows[0].notes,
         data.document_image !== undefined ? data.document_image : (existing.rows[0].document_image || ''),
@@ -320,8 +495,8 @@ async function updateExpenseWithItems(expenseId, userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price, apply_tax, apply_extra_charge, owner_friend_id, owner_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          RETURNING *`,
         [
           expenseId,
@@ -331,10 +506,16 @@ async function updateExpenseWithItems(expenseId, userId, data) {
           it.original_price,
           it.tax,
           it.total_price,
+          it.apply_tax !== undefined ? Boolean(it.apply_tax) : true,
+          it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true,
+          it.owner_friend_id || null,
+          it.owner_name || '',
         ]
       );
       savedItems.push(itRes.rows[0]);
     }
+
+    await syncItemOwnerSplits(client, userId, rows[0], savedItems);
 
     await client.query('COMMIT');
     await invalidateExpenseLayerCaches(userId);

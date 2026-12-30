@@ -280,15 +280,42 @@ async function runMultiProviderJson({ prompt, systemInstruction, imageBase64 = n
   return null;
 }
 
-// 8b. 通用收据数学校验与对账（兼容任何折扣、优惠券、服务费、含税价、四舍五入 Rounding +/-0.02，确保最终 Total Price 严格等于小票实付总额）
+// 8b. 通用收据数学校验与对账（兼容任何折扣、优惠券、额外费用 Extra Charge % 或固定金额、含税价与单行 apply_tax / apply_extra_charge）
 function reconcileExpenseOcrResult(raw = {}) {
   const result = { ...raw };
   const printedSubtotal = Number(result.original_total_price ?? 0) || 0;
   const printedTax = Math.max(0, Number(result.total_tax ?? 0) || 0);
   const printedTaxRate = Math.max(0, Math.min(100, Number(result.tax_rate ?? 0) || 0));
-  const printedSc = Math.max(0, Number(result.service_charge ?? 0) || 0);
-  const printedScRate = Math.max(0, Math.min(100, Number(result.service_charge_rate ?? 0) || 0));
-  let otherCharges = Number(result.other_charges ?? 0) || 0;
+
+  // 统一合并为 extra_charge_type / extra_charge_value / extra_charge_amount（兼容模型偶尔返回的旧字段名）
+  const legacySc = Math.max(0, Number(result.service_charge ?? 0) || 0);
+  const legacyScRate = Math.max(0, Math.min(100, Number(result.service_charge_rate ?? 0) || 0));
+  const legacyOther = Number(result.other_charges ?? 0) || 0;
+
+  let extraChargeType =
+    String(result.extra_charge_type || '').toLowerCase() === 'percent' ||
+    (legacyScRate > 0 && !result.extra_charge_type)
+      ? 'percent'
+      : 'fixed';
+  let extraChargeAmount = Math.max(
+    0,
+    Number(
+      result.extra_charge_amount !== undefined
+        ? result.extra_charge_amount
+        : legacySc + Math.max(0, legacyOther)
+    ) || 0
+  );
+  let extraChargeValue = Math.max(
+    0,
+    Number(
+      result.extra_charge_value !== undefined
+        ? result.extra_charge_value
+        : extraChargeType === 'percent'
+        ? legacyScRate
+        : extraChargeAmount
+    ) || 0
+  );
+
   const printedGrandTotal = Math.max(0, Number(result.total_price ?? 0) || 0);
 
   let items = Array.isArray(result.items_line)
@@ -296,46 +323,46 @@ function reconcileExpenseOcrResult(raw = {}) {
         .filter((it) => String(it?.items_name || it?.item_name || '').trim().length > 0)
         .map((it) => {
           const qty = Math.max(1, Math.round(Number(it.quantity ?? 1) || 1));
-          const unit = Math.max(0, Number(it.original_price ?? 0) || 0);
-          const tax = Math.max(0, Number(it.tax ?? 0) || 0);
+          const unit = Math.max(0, Number(it.unit_price ?? it.original_price ?? 0) || 0);
+          const applyTax = it.apply_tax !== undefined ? Boolean(it.apply_tax) : true;
+          const applyExtraCharge = it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true;
+          const tax = applyTax ? Math.max(0, Number(it.tax ?? 0) || 0) : 0;
           return {
-            items_name: String(it.items_name || it.item_name).trim().toLowerCase(),
+            items_name: String(it.items_name || it.item_name).trim(),
             quantity: qty,
+            unit_price: Number(unit.toFixed(2)),
             original_price: Number(unit.toFixed(2)),
             tax: Number(tax.toFixed(2)),
             total_price: Number((qty * unit + tax).toFixed(2)),
+            apply_tax: applyTax,
+            apply_extra_charge: applyExtraCharge,
           };
         })
     : [];
 
-  // 若打印总额存在，计算目标净小计（扣除税费、服务费与四舍五入/其他费用）
+  // 若打印总额存在，计算目标净小计（扣除税费与 Extra Charge）
   const rawItemsSum = Number(items.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2));
   const derivedSubtotalFromGrand =
     printedGrandTotal > 0
-      ? Number(Math.max(0, printedGrandTotal - printedTax - printedSc - otherCharges).toFixed(2))
+      ? Number(Math.max(0, printedGrandTotal - printedTax - extraChargeAmount).toFixed(2))
       : 0;
 
   let targetSubtotal = printedSubtotal > 0 ? printedSubtotal : derivedSubtotalFromGrand;
 
-  // 若打印了小计且打印了总额，检查是否存在未提取的 Rounding（例如 -0.02）或含税价重复计税
+  // 若打印了小计且打印了总额，检查含税价重复计税或差额校准
   if (printedGrandTotal > 0) {
-    // 情况 A：含税小票（items 总和或 subtotal 本身已等于实付总额，但又单独标出了税额）
     if (
       printedTax > 0 &&
       Math.abs(targetSubtotal - printedGrandTotal) <= 0.05 &&
-      Math.abs(targetSubtotal + printedTax + printedSc + otherCharges - printedGrandTotal) > 0.05
+      Math.abs(targetSubtotal + printedTax + extraChargeAmount - printedGrandTotal) > 0.05
     ) {
-      targetSubtotal = Number(Math.max(0, printedGrandTotal - printedTax - printedSc - otherCharges).toFixed(2));
+      targetSubtotal = Number(Math.max(0, printedGrandTotal - printedTax - extraChargeAmount).toFixed(2));
     }
 
-    // 情况 B：小计 + 税费 + 服务费 + 其他费用 与 实付总额 有微小差额（如马来西亚 5 分 Rounding +/-0.02）
-    const checkSum = Number((targetSubtotal + printedTax + printedSc + otherCharges).toFixed(2));
+    const checkSum = Number((targetSubtotal + printedTax + extraChargeAmount).toFixed(2));
     const diff = Number((printedGrandTotal - checkSum).toFixed(2));
-    if (Math.abs(diff) > 0.001 && Math.abs(diff) <= 0.1) {
-      otherCharges = Number((otherCharges + diff).toFixed(2));
-    } else if (Math.abs(diff) > 0.1) {
-      // 差额较大（例如未扣减整单折扣/优惠券）：以实付总额反推真实净小计
-      targetSubtotal = Number(Math.max(0, printedGrandTotal - printedTax - printedSc - otherCharges).toFixed(2));
+    if (Math.abs(diff) > 0.1) {
+      targetSubtotal = Number(Math.max(0, printedGrandTotal - printedTax - extraChargeAmount).toFixed(2));
     }
   }
 
@@ -352,38 +379,37 @@ function reconcileExpenseOcrResult(raw = {}) {
       const unitNet = Number((lineNet / it.quantity).toFixed(2));
       return {
         ...it,
+        unit_price: unitNet,
         original_price: unitNet,
         tax: 0,
         total_price: Number((it.quantity * unitNet).toFixed(2)),
       };
     });
-    // 消除单价四舍五入可能带来的 0.01 尾差
-    const finalItemsSum = Number(items.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2));
-    targetSubtotal = finalItemsSum;
-    if (printedGrandTotal > 0) {
-      const residual = Number((printedGrandTotal - (targetSubtotal + printedTax + printedSc + otherCharges)).toFixed(2));
-      if (Math.abs(residual) > 0.001 && Math.abs(residual) <= 0.1) {
-        otherCharges = Number((otherCharges + residual).toFixed(2));
-      }
-    }
+    targetSubtotal = Number(items.reduce((s, it) => s + it.quantity * it.original_price, 0).toFixed(2));
   }
 
   const finalOriginalTotal = targetSubtotal > 0 ? Number(targetSubtotal.toFixed(2)) : rawItemsSum;
 
-  // 若小票有多个明细行且存在税费，且各明细行尚未记录对应税额，则按商品净额比例精确分摊到每一条 items_line（确保每件商品都记录 price、tax、total_price）
+  // 若小票有多个明细行且存在税费，仅按开启 apply_tax 的商品净额比例精确分摊税额
   if (items.length > 0 && printedTax > 0) {
     const existingItemTaxSum = Number(items.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2));
     if (Math.abs(existingItemTaxSum - printedTax) > 0.02) {
-      const baseSum = items.reduce((s, it) => s + it.quantity * it.original_price, 0);
+      const taxableItems = items.filter((it) => it.apply_tax !== false);
+      const baseSum = taxableItems.reduce((s, it) => s + it.quantity * it.original_price, 0);
       let taxRunning = 0;
-      items = items.map((it, idx) => {
-        const isLast = idx === items.length - 1;
+      let taxableSeen = 0;
+      items = items.map((it) => {
         const lineSub = Number((it.quantity * it.original_price).toFixed(2));
-        const itemTax = isLast
+        if (it.apply_tax === false) {
+          return { ...it, tax: 0, total_price: lineSub };
+        }
+        taxableSeen += 1;
+        const isLastTaxable = taxableSeen === taxableItems.length;
+        const itemTax = isLastTaxable
           ? Number(Math.max(0, printedTax - taxRunning).toFixed(2))
           : baseSum > 0
           ? Number(((printedTax * lineSub) / baseSum).toFixed(2))
-          : Number((printedTax / items.length).toFixed(2));
+          : Number((printedTax / Math.max(1, taxableItems.length)).toFixed(2));
         taxRunning = Number((taxRunning + itemTax).toFixed(2));
         return {
           ...it,
@@ -392,259 +418,185 @@ function reconcileExpenseOcrResult(raw = {}) {
         };
       });
     }
+  }
+
+  if (extraChargeType === 'percent' && extraChargeValue > 0 && extraChargeAmount === 0 && finalOriginalTotal > 0) {
+    extraChargeAmount = Number(((finalOriginalTotal * extraChargeValue) / 100).toFixed(2));
   }
 
   const finalTotalPrice =
     printedGrandTotal > 0
       ? Number(printedGrandTotal.toFixed(2))
-      : Number((finalOriginalTotal + printedSc + printedTax + otherCharges).toFixed(2));
+      : Number((finalOriginalTotal + extraChargeAmount + printedTax).toFixed(2));
+
+  // 清理已废弃字段，确保仅返回标准新结构
+  delete result.service_charge;
+  delete result.service_charge_rate;
+  delete result.other_charges;
 
   return {
     ...result,
+    items_name: String(result.items_name || result.item_name || '').trim(),
     original_total_price: finalOriginalTotal,
     tax_rate: printedTaxRate,
     total_tax: Number(printedTax.toFixed(2)),
-    service_charge_rate: printedScRate,
-    service_charge: Number(printedSc.toFixed(2)),
-    other_charges: Number(otherCharges.toFixed(2)),
+    extra_charge_type: extraChargeType,
+    extra_charge_value: Number(extraChargeValue.toFixed(2)),
+    extra_charge_amount: Number(extraChargeAmount.toFixed(2)),
     total_price: finalTotalPrice,
     items_line: items,
   };
 }
 
-// 8c. 通用收入单据数学校验（兼容工资单扣款后净发、销售单折扣/税费，确保 total_amount 严格等于实收净额）
+// 8c. 通用收入单据数学校验（已彻底移除 income items_line，确保 total_amount 严格等于实收净额）
 function reconcileIncomeOcrResult(raw = {}) {
   const result = { ...raw };
   const printedGrandTotal = Math.max(0, Number(result.total_amount ?? 0) || 0);
   const printedTax = Math.max(0, Number(result.total_tax ?? 0) || 0);
-  let items = Array.isArray(result.items_line)
-    ? result.items_line
-        .filter((it) => String(it?.items_name || it?.item_name || '').trim().length > 0)
-        .map((it) => {
-          const qty = Math.max(1, Math.round(Number(it.quantity ?? 1) || 1));
-          const unit = Math.max(0, Number(it.original_price ?? 0) || 0);
-          const tax = Math.max(0, Number(it.tax ?? 0) || 0);
-          return {
-            items_name: String(it.items_name || it.item_name).trim().toLowerCase(),
-            quantity: qty,
-            original_price: Number(unit.toFixed(2)),
-            tax: Number(tax.toFixed(2)),
-            total_price: Number((qty * unit + tax).toFixed(2)),
-          };
-        })
-    : [];
+  const printedOrig = Math.max(0, Number(result.original_total_price ?? 0) || 0);
 
-  const rawItemsTotal = Number(items.reduce((s, it) => s + it.total_price, 0).toFixed(2));
-  if (items.length > 0 && printedGrandTotal > 0 && rawItemsTotal > 0 && Math.abs(rawItemsTotal - printedGrandTotal) > 0.05) {
-    const targetNet = Math.max(0, printedGrandTotal - printedTax);
-    const ratio = targetNet / Math.max(0.01, items.reduce((s, it) => s + it.quantity * it.original_price, 0));
-    let running = 0;
-    items = items.map((it, idx) => {
-      const isLast = idx === items.length - 1;
-      const lineNet = isLast
-        ? Number(Math.max(0, targetNet - running).toFixed(2))
-        : Number((it.quantity * it.original_price * ratio).toFixed(2));
-      running = Number((running + lineNet).toFixed(2));
-      const unitNet = Number((lineNet / it.quantity).toFixed(2));
-      return {
-        ...it,
-        original_price: unitNet,
-        tax: 0,
-        total_price: Number((it.quantity * unitNet).toFixed(2)),
-      };
-    });
-  }
-
-  // 若收入单据包含多条明细且有税费，按商品净额比例精确分摊到每一条 items_line
-  if (items.length > 0 && printedTax > 0) {
-    const existingItemTaxSum = Number(items.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2));
-    if (Math.abs(existingItemTaxSum - printedTax) > 0.02) {
-      const baseSum = items.reduce((s, it) => s + it.quantity * it.original_price, 0);
-      let taxRunning = 0;
-      items = items.map((it, idx) => {
-        const isLast = idx === items.length - 1;
-        const lineSub = Number((it.quantity * it.original_price).toFixed(2));
-        const itemTax = isLast
-          ? Number(Math.max(0, printedTax - taxRunning).toFixed(2))
-          : baseSum > 0
-          ? Number(((printedTax * lineSub) / baseSum).toFixed(2))
-          : Number((printedTax / items.length).toFixed(2));
-        taxRunning = Number((taxRunning + itemTax).toFixed(2));
-        return {
-          ...it,
-          tax: itemTax,
-          total_price: Number((lineSub + itemTax).toFixed(2)),
-        };
-      });
-    }
-  }
+  delete result.items_line;
+  delete result.items;
 
   return {
     ...result,
+    income_name: String(result.income_name || '').trim(),
+    reference: String(result.reference || '').trim(),
     original_total_price: Number(
-      (printedGrandTotal > 0 ? Math.max(0, printedGrandTotal - printedTax) : rawItemsTotal).toFixed(2)
+      (printedOrig > 0 ? printedOrig : Math.max(0, printedGrandTotal - printedTax)).toFixed(2)
     ),
     total_tax: Number(printedTax.toFixed(2)),
-    total_amount: Number((printedGrandTotal > 0 ? printedGrandTotal : rawItemsTotal).toFixed(2)),
-    items_line: items,
+    total_amount: Number((printedGrandTotal > 0 ? printedGrandTotal : printedOrig).toFixed(2)),
   };
 }
 
-// 9. 支出收据 OCR 扫描（返回全小写字段结构，通用适配折扣/服务费/税费/Rounding）
+// 9. 支出收据 OCR 扫描（完整保留商家全称、精确日期年份、完整明细行、Extra Charge 与结构化 Notes，严禁返回假 Mock 数据）
 async function scanExpenseReceipt(buffer, mimeType) {
   const now = new Date();
   const todayDate = now.toISOString().slice(0, 10);
-  const currentTime = now.toTimeString().slice(0, 8);
 
-  const prompt = `Extract all expense details from this receipt/invoice carefully and return ONLY strict JSON with lowercase keys and lowercase category/payment_method:
+  const prompt = `Extract ALL expense details from this receipt/invoice with 100% completeness and accuracy. Return ONLY strict JSON:
 {
-  "items_name": "merchant or store name (e.g. starbucks, lotus, grab)",
+  "items_name": "COMPLETE verbatim merchant / store / company name printed at the top header (NEVER shorten or drop words like 'SERVICES CENTER', 'SDN BHD', 'ENTERPRISE', 'RESTAURANT')",
   "category": "one of: dining, groceries, transport, utilities, shopping, health, entertainment, travel, education, other",
-  "date": "YYYY-MM-DD",
-  "time": "HH:MM:SS",
-  "payment_method": "one of: cash, card, duitnow, bank_transfer, e_wallet, other",
+  "date": "YYYY-MM-DD (READ THE EXACT PRINTED DATE & YEAR on the receipt! NEVER replace a printed year like 2024 or 2025 with ${now.getFullYear()})",
+  "time": "HH:MM:SS (24-hour format if printed on receipt, else empty string '')",
+  "payment_method": "one of: cash, card, duitnow, bank_transfer, e_wallet, other (infer 'cash' if Cash/Change/Paid cash is shown, 'card' if Visa/Mastercard/Debit/Credit/Terminal is shown, 'duitnow' if DuitNow/QR is shown, 'bank_transfer' if FPX/IBG/Bank Transfer is shown, 'e_wallet' if TnG/GrabPay/Boost/ShopeePay is shown)",
   "currency": "3-letter ISO currency code like MYR, SGD, USD, GBP, EUR, JPY, CNY",
   "tax_relief_category": "auto-detect Malaysia LHDN tax relief tag: one of none, lifestyle, medical, education, childcare, sspn, sports, ev_charging",
   "original_total_price": number,
-  "service_charge_rate": number,
-  "service_charge": number,
   "tax_rate": number,
   "total_tax": number,
-  "other_charges": number,
+  "extra_charge_type": "either 'percent' (for e.g. 10% service charge) or 'fixed' (for e.g. RM 1.00 delivery/packaging fee)",
+  "extra_charge_value": number,
+  "extra_charge_amount": number,
   "total_price": number,
   "notes": "structured multi-line sections containing ALL extra receipt info NOT stored in the main table columns (see Rule 10)",
   "items_line": [
-    { "items_name": "string", "quantity": number, "original_price": number, "tax": number, "total_price": number }
+    {
+      "items_name": "COMPLETE product code + description verbatim (do NOT truncate)",
+      "quantity": number,
+      "unit_price": number,
+      "original_price": number,
+      "tax": number,
+      "total_price": number,
+      "apply_tax": true,
+      "apply_extra_charge": true
+    }
   ]
 }
-CRITICAL ACCURACY RULES (MUST FOLLOW FOR EVERY RECEIPT TYPE — DINING, GROCERIES, RETAIL, SHOPPING, E-COMMERCE, UTILITIES, FUEL, MEDICAL, TRAVEL):
-1. UNIT PRICE ("original_price"): MUST ALWAYS be the NET PER-UNIT price (NOT the line total when quantity > 1). Example: if receipt prints "2 x Latte  15.00", output quantity=2, original_price=7.50, total_price=15.00.
-2. WEIGHTED / FRACTIONAL ITEMS: For grocery/fresh items sold by weight (e.g. "0.45kg @ 12.00/kg = 5.40"), set quantity=1, original_price=5.40, total_price=5.40, and include weight in items_name (e.g. "chicken breast (0.45kg)").
-3. DISCOUNTS & PROMOS: If a line item has a discount/promo/voucher right below it (e.g., item 18.50 followed by -5.55), subtract the discount so that the item's "original_price" is its NET unit price after discount (e.g., 12.95) and "total_price" is quantity * net unit price. NEVER output a discount as a positive item.
-4. SUBTOTAL ("original_total_price"): Must equal the receipt's NET Sub-Total after discounts and BEFORE service charge, tax, and rounding. The sum of (quantity * original_price) across items_line MUST equal original_total_price.
-5. SERVICE CHARGE & TAX: Put service charge (e.g. 10% SC) in "service_charge" and "service_charge_rate". Put SST/GST/VAT/Service Tax (e.g. 6% ST) in "total_tax" and "tax_rate". Do NOT put bill-level tax inside individual items_line "tax" (set item "tax" to 0 when tax is applied at bill level).
-6. ROUNDING, DELIVERY & OTHER CHARGES ("other_charges"): Put receipt Rounding (can be negative, e.g., -0.02), shipping/delivery fee, platform fee, packaging fee, tip/gratuity, or bill-level discount (negative) into "other_charges".
-7. GRAND TOTAL ("total_price"): Must ALWAYS equal the exact final "Total" / "Total Sales" / "Amount Paid" printed on the receipt. NEVER confuse "Previous balance", "Card balance", "Cash tendered", or "Change" with total_price.
-8. TAX-INCLUSIVE RECEIPTS: If prices already include tax and receipt says "Incl. Tax X", set original_total_price = total_price - total_tax - service_charge - other_charges so tax is NOT double-counted.
-9. MATH CHECK & LHDN AUTO-TAG: original_total_price + service_charge + total_tax + other_charges MUST equal total_price. Auto-set "tax_relief_category" if eligible (books/internet/phone/computer -> lifestyle, clinic/hospital/pharmacy/dental -> medical, tuition/course -> education, gym/sports gear -> sports, EV charger -> ev_charging, else none). If date is missing use ${todayDate}. If time is missing use "".
-10. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the receipt that is NOT already in the table fields above (such as store branch/address, phone, VAT/GST/SSM registration number, receipt/invoice/order number, cashier/terminal/table number, card last 4 digits, approval/auth code, cash tendered & change, discounts/vouchers/loyalty points, warranty/return notes). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
+CRITICAL ACCURACY RULES (UNIVERSAL FOR EVERY RECEIPT TYPE — DINING, GROCERIES, RETAIL, COMPUTER/HARDWARE, SHOPPING, E-COMMERCE, UTILITIES, FUEL, MEDICAL, TRAVEL):
+1. FULL VERBATIM NAMES: Copy the COMPLETE merchant/store name into "items_name" (e.g. if header says "I NET COMPUTER SERVICES CENTER", output "I NET COMPUTER SERVICES CENTER", NOT "i net computer service"). Copy each item's FULL code + description into items_line[].items_name.
+2. EXACT DATE & YEAR: Read the exact date printed on the receipt (e.g. "14/12/2024" or "12/14/2024" -> "2024-12-14"). If currency is MYR/SGD/GBP/AUD and date is ambiguous like 05/06/2025, prefer DD/MM/YYYY. NEVER replace a printed year with today's year. Only use ${todayDate} if NO date is printed anywhere on the receipt.
+3. UNIT PRICE ("unit_price" & "original_price"): MUST ALWAYS be the NET PER-UNIT price (NOT the line total when quantity > 1). Example: if receipt prints "2 x Latte  15.00", output quantity=2, unit_price=7.50, original_price=7.50, total_price=15.00.
+4. WEIGHTED / FRACTIONAL ITEMS: For grocery/fresh items sold by weight (e.g. "0.45kg @ 12.00/kg = 5.40"), set quantity=1, unit_price=5.40, original_price=5.40, total_price=5.40, and include weight in items_name.
+5. DISCOUNTS & PROMOS: Subtract item-level discounts so unit_price/original_price is the NET unit price after discount. NEVER output a discount as a positive line item.
+6. SUBTOTAL ("original_total_price"): Must equal the receipt's NET Sub-Total after discounts and BEFORE extra charge and tax. Sum of (quantity * original_price) across items_line MUST equal original_total_price.
+7. EXTRA CHARGE & TAX: Put service charge (e.g. 10% SC -> extra_charge_type="percent", extra_charge_value=10, extra_charge_amount=calculated) OR delivery/packaging/platform fee (e.g. RM 2.00 -> extra_charge_type="fixed", extra_charge_value=2, extra_charge_amount=2). Put SST/GST/VAT/Service Tax (e.g. 6% ST) in "total_tax" and "tax_rate". Set item "apply_tax"=false if an item is explicitly marked Zero-rated (Z) / Tax-Exempt on a taxed receipt.
+8. GRAND TOTAL ("total_price"): Must ALWAYS equal the exact final "Total" / "Total Paid" / "Amount Paid" printed on the receipt. NEVER confuse "Previous balance", "Card balance", "Cash tendered", or "Change" with total_price.
+9. TAX-INCLUSIVE RECEIPTS: If prices already include tax and receipt says "Incl. Tax X", set original_total_price = total_price - total_tax - extra_charge_amount so tax is NOT double-counted.
+10. STRUCTURED SECTIONED NOTES ("notes"): Capture EVERY useful printed detail NOT already in the table fields above, COMPLETELY without cutting off any text: full store address, all phone numbers, SSM/GST/VAT registration number, customer name/address, receipt/invoice/transaction/order number, cashier/terminal/table number, payment details (card last 4 digits, auth code, cash tendered & change), discounts/vouchers/loyalty points, warranty/return notes. Format cleanly with section headers and bullet points separated by blank lines (\\n\\n):
 [Merchant Info]
 - Branch / Address: ...
 - Phone / Reg No: ...
 
 [Receipt Details]
-- Receipt / Order No: ...
-- Cashier / Terminal: ...
+- Receipt / Transaction No: ...
+- Customer / Cashier: ...
 
 [Payment & Discounts]
 - Payment Details: ...
-- Discounts / Loyalty: ...
-Only include sections and lines that actually appear on the document. Preserve the original language/casing of printed details.`;
+- Discounts / Remarks: ...
+Only include sections and lines that actually appear on the document. Preserve the original language/casing.`;
 
   const aiResult = await runMultiProviderJson({
     prompt,
     systemInstruction:
-      'You are an expert forensic accounting OCR extractor. Follow every math, discount, tax, and rounding rule strictly. Return valid JSON only.',
+      'You are an expert forensic accounting OCR extractor. Extract every printed field verbatim and completely without truncating names, addresses, or dates. Return valid JSON only.',
     imageBase64: buffer ? buffer.toString('base64') : null,
     mimeType,
   });
 
-  if (aiResult && aiResult.items_name) {
+  if (aiResult && (aiResult.items_name || aiResult.total_price)) {
     return reconcileExpenseOcrResult(aiResult);
   }
 
-  // 本地智能兜底（确保测试与无外部 Key 时流程完整写入数据库）
-  return {
-    items_name: 'scanned receipt expense',
-    category: 'dining',
-    date: todayDate,
-    time: currentTime,
-    payment_method: 'card',
-    currency: 'MYR',
-    original_total_price: 85.0,
-    service_charge_rate: 0,
-    service_charge: 0,
-    tax_rate: 6,
-    total_tax: 5.1,
-    other_charges: 0,
-    total_price: 90.1,
-    notes: 'extracted via ai receipt scan',
-    items_line: [
-      { items_name: 'salmon sashimi set', quantity: 1, original_price: 45.0, tax: 0, total_price: 45.0 },
-      { items_name: 'chicken teriyaki bento', quantity: 2, original_price: 20.0, tax: 0, total_price: 40.0 },
-    ],
-  };
+  const err = new Error('AI OCR could not extract readable expense data from this document. Please check image clarity or AI API configuration.');
+  err.statusCode = 422;
+  throw err;
 }
 
-// 10. 收入单据 OCR 扫描（支持多条商品销售明细 items_line、工资单净发额与转账单）
+// 10. 收入单据 OCR 扫描（完整保留付款方/雇主全称、精确日期年份、参考号与结构化明细 Notes，不再使用 items_line，严禁返回假 Mock 数据）
 async function scanIncomeSlip(buffer, mimeType) {
   const now = new Date();
   const todayDate = now.toISOString().slice(0, 10);
-  const currentTime = now.toTimeString().slice(0, 8);
 
-  const prompt = `Extract income details from this payslip, sales receipt, invoice, or bank transfer slip and return ONLY strict JSON with lowercase keys:
+  const prompt = `Extract ALL income details from this payslip, sales receipt, invoice, or bank transfer slip with 100% completeness and accuracy. Return ONLY strict JSON:
 {
-  "income_name": "payer, employer, or sales description",
+  "income_name": "COMPLETE verbatim payer, employer, company, client, or sales description (NEVER shorten or truncate the full name)",
   "category": "one of: salary, sales, freelance, business, investment, rental, bonus, refund, other",
-  "reference": "reference/invoice/transaction number or empty string",
-  "date": "YYYY-MM-DD",
-  "time": "HH:MM:SS",
-  "currency": "3-letter ISO currency code like MYR, SGD, USD",
+  "reference": "exact reference / invoice / payslip / transaction number printed on document, or empty string ''",
+  "date": "YYYY-MM-DD (READ THE EXACT PRINTED DATE & YEAR on the document! NEVER replace a printed year with ${now.getFullYear()})",
+  "time": "HH:MM:SS (24-hour format if printed, else empty string '')",
+  "currency": "3-letter ISO currency code like MYR, SGD, USD, GBP, EUR, JPY, CNY",
   "original_total_price": number,
   "total_tax": number,
   "total_amount": number,
-  "notes": "structured multi-line sections containing ALL extra document info NOT stored in the main table columns (see Rule 5)",
-  "items_line": [
-    { "items_name": "string", "quantity": number, "original_price": number, "tax": number, "total_price": number }
-  ]
+  "notes": "structured multi-line sections containing ALL extra document info & breakdown NOT stored in the main table columns (see Rule 5)"
 }
 CRITICAL ACCURACY RULES (UNIVERSAL FOR ALL INCOME DOCUMENTS — PAYSLIPS, FREELANCE INVOICES, SIDE HUSTLES/GIGS, OWN SALES/E-COMMERCE, BANK TRANSFERS, RENTAL, DIVIDENDS, REFUNDS):
-1. PAYSLIPS / SALARY (category="salary"): "total_amount" MUST be the NET PAY (take-home pay after EPF/KWSP, SOCSO/PERKESO, EIS, PCB/tax deductions), NOT gross pay. Put employer name in "income_name", pay period/reference in "reference", and full Gross Pay + Allowances + Statutory Deductions breakdown into sectioned "notes".
-2. FREELANCE / CONSULTING / SIDE HUSTLE / GIG PAYOUTS (category="freelance" or "business" or "other"): Put client/platform/project name in "income_name", invoice/payout ID in "reference", individual deliverables/services in "items_line" (with per-unit "original_price"), and platform fees/withholding tax in "notes". "total_amount" MUST be the exact net amount received.
-3. OWN SALES / POS / E-COMMERCE ORDERS (category="sales"): Put customer/order/platform summary in "income_name", order/receipt no in "reference", EVERY sold product in "items_line" with exact integer "quantity" and NET per-unit "original_price". "total_amount" MUST equal final net sales received.
-4. BANK TRANSFERS / DUITNOW / RENTAL / INVESTMENT / BONUS / REFUND: Extract exact credited amount as "total_amount", sender/description as "income_name", transaction/ref ID as "reference", and bank/account/channel details in "notes".
-5. UNIT PRICE: In "items_line", "original_price" MUST ALWAYS be per-unit net price (quantity * original_price + tax = total_price). If date/time missing, use ${todayDate} and ${currentTime}.
-6. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the document that is NOT already in the table columns (such as employer/sender/client name, bank name & masked account, pay period, gross pay, allowances, deductions like EPF/SOCSO/EIS/PCB, platform fees, customer details, transfer channel/status, remarks). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
+1. FULL VERBATIM NAMES & EXACT DATE: Copy the COMPLETE employer/payer/client/company name into "income_name" without truncating any words. Read the EXACT date and year printed on the document (only use ${todayDate} if no date is printed at all).
+2. PAYSLIPS / SALARY (category="salary"): "total_amount" MUST be the NET PAY (take-home pay after EPF/KWSP, SOCSO/PERKESO, EIS, PCB/tax deductions), NOT gross pay. Put full employer name in "income_name", pay period/slip ID in "reference", and full Gross Pay + Allowances + Statutory Deductions breakdown into sectioned "notes".
+3. FREELANCE / CONSULTING / SIDE HUSTLE / GIG PAYOUTS (category="freelance" or "business" or "other"): Put complete client/platform/project name in "income_name", invoice/payout ID in "reference", and all deliverables, fees, and withholding tax cleanly in "notes". "total_amount" MUST be the exact net amount received.
+4. OWN SALES / POS / E-COMMERCE ORDERS / BANK TRANSFERS / RENTAL / INVESTMENT / BONUS / REFUND: Extract exact credited/net amount as "total_amount", full sender/customer/platform name as "income_name", transaction/order/ref ID as "reference", and all itemized products/bank/channel details cleanly in "notes".
+5. STRUCTURED SECTIONED NOTES ("notes"): Capture EVERY useful printed detail NOT already in the table columns completely without cutting off any text (employer/sender/client full name & address, bank name & masked account, pay period, gross pay, allowances, deductions like EPF/SOCSO/EIS/PCB, itemized products/deliverables, platform fees, transfer channel/status, remarks). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n):
 [Payer / Employer Info]
 - Name / Company: ...
 - Bank / Account: ...
 
 [Document Breakdown]
-- Pay Period / Gross Pay: ...
-- Deductions (EPF/SOCSO/PCB): ...
+- Pay Period / Gross / Items: ...
+- Deductions / Fees: ...
 
 [Additional Details]
 - Status / Remarks: ...
-Only include sections and lines that actually appear on the document.`;
+Only include sections and lines that actually appear on the document. Preserve the original language/casing.`;
 
   const aiResult = await runMultiProviderJson({
     prompt,
     systemInstruction:
-      'You are an expert forensic accounting OCR extractor for income documents, payslips, and transfer slips. Return valid JSON only.',
+      'You are an expert forensic accounting OCR extractor for income documents, payslips, and transfer slips. Extract every field verbatim and completely without truncating names or dates. Return valid JSON only.',
     imageBase64: buffer ? buffer.toString('base64') : null,
     mimeType,
   });
 
-  if (aiResult && aiResult.income_name) {
+  if (aiResult && (aiResult.income_name || aiResult.total_amount)) {
     return reconcileIncomeOcrResult(aiResult);
   }
 
-  return {
-    income_name: 'product sales batch transfer',
-    category: 'sales',
-    reference: `ref-${now.getFullYear()}-${String(Date.now()).slice(-4)}`,
-    date: todayDate,
-    time: currentTime,
-    currency: 'MYR',
-    original_total_price: 320.0,
-    total_tax: 19.2,
-    total_amount: 339.2,
-    notes: 'extracted via ai income slip scan',
-    items_line: [
-      { items_name: 'wireless mechanical keyboard', quantity: 1, original_price: 220.0, tax: 13.2, total_price: 233.2 },
-      { items_name: 'ergonomic mouse pad', quantity: 2, original_price: 50.0, tax: 6.0, total_price: 106.0 },
-    ],
-  };
+  const err = new Error('AI OCR could not extract readable income data from this document. Please check image clarity or AI API configuration.');
+  err.statusCode = 422;
+  throw err;
 }
 
 // 11. 财务健康全面分析

@@ -108,22 +108,8 @@ async function listUserIncome(
     pagination_mode: isCursorTurn ? 'keyset_cursor' : 'hybrid_offset_cursor',
   };
 
-  if (records.length === 0) return { rows: [], pagination };
-
-  const ids = records.map((r) => r.id);
-  const { rows: items } = await pool.query(
-    'SELECT * FROM income_items WHERE income_id = ANY($1::uuid[]) ORDER BY created_at ASC',
-    [ids]
-  );
-
-  const itemsByInc = new Map();
-  for (const it of items) {
-    if (!itemsByInc.has(it.income_id)) itemsByInc.set(it.income_id, []);
-    itemsByInc.get(it.income_id).push(it);
-  }
-
   return {
-    rows: records.map((r) => ({ ...r, items_line: itemsByInc.get(r.id) || [] })),
+    rows: records,
     pagination,
   };
 }
@@ -133,156 +119,85 @@ async function getIncomeById(id, userId) {
     'SELECT * FROM income_records WHERE id = $1 AND user_id = $2 LIMIT 1',
     [id, userId]
   );
-  if (!rows[0]) return null;
-  const { rows: items } = await pool.query(
-    'SELECT * FROM income_items WHERE income_id = $1 ORDER BY created_at ASC',
-    [id]
-  );
-  return { ...rows[0], items_line: items };
+  return rows[0] || null;
 }
 
 async function createIncomeRecord(userId, data) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const { rows } = await client.query(
-      `INSERT INTO income_records (
-         user_id, income_name, category, reference, date, time,
-         total_amount, original_total_price, total_tax, currency, notes,
-         document_image, entry_source, exchange_rate, base_amount_myr
-       )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-       RETURNING *`,
-      [
-        userId,
-        data.income_name,
-        data.category,
-        data.reference || '',
-        data.date,
-        data.time,
-        data.total_amount,
-        data.original_total_price,
-        data.total_tax,
-        data.currency || 'MYR',
-        data.notes || '',
-        data.document_image || '',
-        data.entry_source || data.source || 'manual',
-        Number(data.exchange_rate || 1),
-        Number(data.base_amount_myr || data.total_amount || 0),
-      ]
-    );
-    const income = rows[0];
-
-    const savedItems = [];
-    for (const it of data.items_line || []) {
-      const itRes = await client.query(
-        `INSERT INTO income_items (income_id, item_name, quantity, unit_price, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         RETURNING *`,
-        [
-          income.id,
-          it.item_name ?? it.items_name ?? '',
-          Math.max(1, Math.round(Number(it.quantity) || 1)),
-          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
-          it.original_price,
-          it.tax,
-          it.total_price,
-        ]
-      );
-      savedItems.push(itRes.rows[0]);
-    }
-
-    await client.query('COMMIT');
-    return { ...income, items_line: savedItems };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  const { rows } = await pool.query(
+    `INSERT INTO income_records (
+       user_id, income_name, category, reference, date, time,
+       total_amount, original_total_price, total_tax, currency, notes,
+       document_image, entry_source, exchange_rate, base_amount_myr
+     )
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+     RETURNING *`,
+    [
+      userId,
+      data.income_name,
+      data.category,
+      data.reference || '',
+      data.date,
+      data.time,
+      data.total_amount,
+      data.original_total_price,
+      data.total_tax,
+      data.currency || 'MYR',
+      data.notes || '',
+      data.document_image || '',
+      data.entry_source || data.source || 'manual',
+      Number(data.exchange_rate || 1),
+      Number(data.base_amount_myr || data.total_amount || 0),
+    ]
+  );
+  return rows[0];
 }
 
 async function updateIncomeRecord(id, userId, data) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const existing = await client.query(
-      'SELECT * FROM income_records WHERE id = $1 AND user_id = $2 LIMIT 1',
-      [id, userId]
-    );
-    if (!existing.rows[0]) {
-      await client.query('ROLLBACK');
-      return null;
-    }
+  const existing = await pool.query(
+    'SELECT * FROM income_records WHERE id = $1 AND user_id = $2 LIMIT 1',
+    [id, userId]
+  );
+  if (!existing.rows[0]) return null;
 
-    const { rows } = await client.query(
-      `UPDATE income_records
-       SET income_name = $1,
-           category = $2,
-           reference = $3,
-           date = $4,
-           time = $5,
-           total_amount = $6,
-           original_total_price = $7,
-           total_tax = $8,
-           currency = $9,
-           notes = $10,
-           document_image = $11,
-           entry_source = $12,
-           exchange_rate = $13,
-           base_amount_myr = $14,
-           updated_at = NOW()
-       WHERE id = $15 AND user_id = $16
-       RETURNING *`,
-      [
-        data.income_name || existing.rows[0].income_name,
-        data.category || existing.rows[0].category,
-        data.reference ?? existing.rows[0].reference,
-        data.date || existing.rows[0].date,
-        data.time || existing.rows[0].time,
-        data.total_amount,
-        data.original_total_price,
-        data.total_tax,
-        data.currency || existing.rows[0].currency,
-        data.notes ?? existing.rows[0].notes,
-        data.document_image !== undefined ? data.document_image : (existing.rows[0].document_image || ''),
-        data.entry_source || existing.rows[0].entry_source || 'manual',
-        Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
-        Number(data.base_amount_myr || data.total_amount || existing.rows[0].base_amount_myr || 0),
-        id,
-        userId,
-      ]
-    );
-
-    await client.query('DELETE FROM income_items WHERE income_id = $1', [id]);
-    const savedItems = [];
-    for (const it of data.items_line || []) {
-      const itRes = await client.query(
-        `INSERT INTO income_items (income_id, item_name, quantity, unit_price, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         RETURNING *`,
-        [
-          id,
-          it.item_name,
-          it.quantity,
-          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
-          it.original_price,
-          it.tax,
-          it.total_price,
-        ]
-      );
-      savedItems.push(itRes.rows[0]);
-    }
-
-    await client.query('COMMIT');
-    return { ...rows[0], items_line: savedItems };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  const { rows } = await pool.query(
+    `UPDATE income_records
+     SET income_name = $1,
+         category = $2,
+         reference = $3,
+         date = $4,
+         time = $5,
+         total_amount = $6,
+         original_total_price = $7,
+         total_tax = $8,
+         currency = $9,
+         notes = $10,
+         document_image = $11,
+         entry_source = $12,
+         exchange_rate = $13,
+         base_amount_myr = $14,
+         updated_at = NOW()
+     WHERE id = $15 AND user_id = $16
+     RETURNING *`,
+    [
+      data.income_name || existing.rows[0].income_name,
+      data.category || existing.rows[0].category,
+      data.reference ?? existing.rows[0].reference,
+      data.date || existing.rows[0].date,
+      data.time || existing.rows[0].time,
+      data.total_amount,
+      data.original_total_price,
+      data.total_tax,
+      data.currency || existing.rows[0].currency,
+      data.notes ?? existing.rows[0].notes,
+      data.document_image !== undefined ? data.document_image : (existing.rows[0].document_image || ''),
+      data.entry_source || existing.rows[0].entry_source || 'manual',
+      Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
+      Number(data.base_amount_myr || data.total_amount || existing.rows[0].base_amount_myr || 0),
+      id,
+      userId,
+    ]
+  );
+  return rows[0];
 }
 
 async function deleteIncomeRecord(id, userId) {

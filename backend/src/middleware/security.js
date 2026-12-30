@@ -153,18 +153,35 @@ function formatPgDate(value, fallback = '') {
   return `${y}-${m}-${day}`;
 }
 
-// 10. 统一安全错误响应函数（保留明确的 4xx 业务提示，屏蔽 500 内部 SQL 与堆栈敏感信息）
-function sendSafeError(res, err, fallbackMessage = 'An Internal Server Error Occurred. Please Try Again.') {
+// 10. 统一安全错误响应函数（保留明确的 4xx 业务提示，并将常见数据库校验异常转成易懂白话文，绝不泄露底层 SQL/堆栈）
+function sendSafeError(res, err, fallbackMessage = 'Something went wrong. Please try again.') {
   if (!err) {
     return res.status(500).json({ error: fallbackMessage });
   }
-  // 将 PostgreSQL 非法日期/UUID 类型转换异常映射为 400，绝不直接回显底层 SQL 报错
-  if (err.code === '22007' || err.code === '22008' || err.code === '22P02') {
-    return res.status(400).json({ error: 'Invalid Date Or Identifier Format Provided.' });
+  if (err.code === '22007' || err.code === '22008') {
+    return res.status(400).json({ error: 'The date or time format is invalid. Please pick a valid date and try again.' });
+  }
+  if (err.code === '22P02') {
+    return res.status(400).json({ error: 'One of the selected options or numbers is invalid. Please check your input and try again.' });
+  }
+  if (err.code === '23505') {
+    return res.status(409).json({ error: 'A duplicate record already exists. Please check and avoid saving the same entry twice.' });
+  }
+  if (err.code === '23503') {
+    return res.status(400).json({ error: 'The linked friend or record could not be found. Please refresh the page and select again.' });
+  }
+  if (err.code === '23502') {
+    return res.status(400).json({ error: 'Some required information is missing. Please fill in all required (*) fields.' });
+  }
+  if (err.code === '22001') {
+    return res.status(400).json({ error: 'One of your text inputs is too long. Please shorten it and try again.' });
+  }
+  if (err.code === '22003') {
+    return res.status(400).json({ error: 'The number you entered is too large. Please enter a valid amount.' });
   }
   const status = Number(err.statusCode) || 500;
   if (status >= 400 && status < 500) {
-    const payload = { error: err.message || 'Invalid Request.' };
+    const payload = { error: err.message || 'Please check your input and try again.' };
     if (err.code && typeof err.code === 'string') payload.code = err.code;
     return res.status(status).json(payload);
   }

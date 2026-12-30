@@ -258,17 +258,27 @@ async function createExpenseSplit(req, res) {
       });
 
       await invalidateSplitCaches(req.user.id, f.friendUserId);
-      if (f.friendUserId) {
+      // 1) 给自己（收钱人）留存一条分账通知记录
+      await createNotification({
+        userId: req.user.id,
+        type: 'split_created',
+        title: `Split Created With ${f.friendName}`,
+        message: `You tagged ${f.friendName} to pay ${expense.currency} ${shareTotal.toFixed(2)} for "${expItemName || 'expense'}".`,
+        relatedId: created.id,
+      });
+
+      // 2) 给被分账的好友发送通知（好友端不可点击 Mark Paid）
+      if (f.friendUserId && f.friendUserId !== req.user.id) {
         await createNotification({
           userId: f.friendUserId,
           type: 'split_tagged',
           title: `Tagged To Pay By ${req.user.fullName}`,
           message:
             splitMode === 'custom'
-              ? `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} (Custom Share Of ${expense.currency} ${unsplitTotal.toFixed(2)}) For ${expItemName || 'expense'}.`
+              ? `${req.user.fullName} tagged you to pay ${expense.currency} ${shareTotal.toFixed(2)} (Custom Share of ${expense.currency} ${unsplitTotal.toFixed(2)}) for "${expItemName || 'expense'}".`
               : splitDivisor > 1
-              ? `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} (Split 1/${splitDivisor} Of ${expense.currency} ${unsplitTotal.toFixed(2)}) For ${expItemName || 'expense'}.`
-              : `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} For ${expItemName || 'expense'} (${splitMode === 'full' ? 'Full Expense' : `${itemsLine.length} Item(s)`}).`,
+              ? `${req.user.fullName} tagged you to pay ${expense.currency} ${shareTotal.toFixed(2)} (Split 1/${splitDivisor} of ${expense.currency} ${unsplitTotal.toFixed(2)}) for "${expItemName || 'expense'}".`
+              : `${req.user.fullName} tagged you to pay ${expense.currency} ${shareTotal.toFixed(2)} for "${expItemName || 'expense'}".`,
           relatedId: created.id,
         });
       }
@@ -357,8 +367,11 @@ async function paySplit(req, res) {
     if (!split) {
       return res.status(404).json({ error: 'Split Record Not Found.' });
     }
-    if (split.friend_user_id !== req.user.id && split.owner_user_id !== req.user.id) {
-      return res.status(403).json({ error: 'You Do Not Have Permission To Update This Split.' });
+    // 严格权限校验：只有收钱的人（账单发起人 owner_user_id）才能点击 Mark Paid，欠款好友不可自行标记已付
+    if (split.owner_user_id !== req.user.id) {
+      return res.status(403).json({
+        error: 'Only the person receiving payment can mark this split as paid.',
+      });
     }
     if (String(split.status).toLowerCase() === 'paid') {
       return res.status(400).json({ error: 'This Split Has Already Been Marked As Paid.' });

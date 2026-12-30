@@ -1,6 +1,6 @@
 /**
  * 文件说明：通用 AI Document Scan 弹窗组件（同时支持 Expense 与 Income）
- * 流程：上传单据图片 -> AI 仅提取预览（autoSave=false）-> 展示与主表字段一致的可编辑表格（支持直接修改字段/明细行与删除）-> 点击 Submit 批量写入数据库。
+ * 流程：上传单据图片 -> AI 仅提取预览（autoSave=false）-> 展示与主表字段一致的可编辑卡片/明细（零横向裁切，支持直接修改、单行 Tax/Extra Charge 开关与删除）-> 点击 Submit 批量写入数据库。
  */
 'use client';
 
@@ -20,6 +20,8 @@ export interface ScanLineItem {
   original_price: number | string;
   tax: number | string;
   total_price: number | string;
+  apply_tax?: boolean;
+  apply_extra_charge?: boolean;
 }
 
 export interface ScannedExpenseDraft {
@@ -32,9 +34,9 @@ export interface ScannedExpenseDraft {
   original_total_price: number | string;
   tax_rate: number | string;
   total_tax: number | string;
-  service_charge_rate: number | string;
-  service_charge: number | string;
-  other_charges: number | string;
+  extra_charge_type: 'percent' | 'fixed';
+  extra_charge_value: number | string;
+  extra_charge_amount: number;
   total_price: number;
   payment_method: string;
   entry_source: string;
@@ -60,7 +62,6 @@ export interface ScannedIncomeDraft {
   entry_source: string;
   notes: string;
   document_image: string;
-  items_line: ScanLineItem[];
 }
 
 interface AiDocumentScanModalProps {
@@ -78,54 +79,79 @@ function makeDraftId() {
   return `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// 支出草稿实时重算（支持单行 apply_tax 与 apply_extra_charge 开关、Tax % 与 Extra Charge %/固定金额）
 function recalcExpenseRow(row: ScannedExpenseDraft): ScannedExpenseDraft {
   const validLines = row.items_line.filter((it) => it.items_name.trim().length > 0);
-  const serviceCharge = Number(row.service_charge || 0);
-  const otherCharges = Number(row.other_charges || 0);
-  if (validLines.length > 0) {
-    const orig = Number(
-      validLines
-        .reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)) * Number(it.original_price || 0), 0)
-        .toFixed(2)
-    );
-    const lineTax = Number(validLines.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2));
-    const taxVal = row.total_tax === '' ? lineTax : Number(row.total_tax || 0);
-    return {
-      ...row,
-      original_total_price: orig,
-      total_price: Number((orig + serviceCharge + taxVal + otherCharges).toFixed(2)),
-    };
-  }
-  const orig = Number(row.original_total_price || 0);
-  const tax = Number(row.total_tax || 0);
+  const orig =
+    validLines.length > 0
+      ? Number(
+          validLines
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
+      : Math.max(0, Number(row.original_total_price || 0));
+
+  const taxableSub =
+    validLines.length > 0
+      ? Number(
+          validLines
+            .filter((it) => it.apply_tax !== false)
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
+      : orig;
+
+  const extraSub =
+    validLines.length > 0
+      ? Number(
+          validLines
+            .filter((it) => it.apply_extra_charge !== false)
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Number(it.original_price || 0), 0)
+            .toFixed(2)
+        )
+      : orig;
+
+  const hasAnyExtra = validLines.length === 0 || validLines.some((it) => it.apply_extra_charge !== false);
+  const extraVal = Math.max(0, Number(row.extra_charge_value || 0));
+  const extraAmt = !hasAnyExtra
+    ? 0
+    : row.extra_charge_type === 'percent'
+    ? Number(((extraSub * extraVal) / 100).toFixed(2))
+    : Number(extraVal.toFixed(2));
+
+  const lineTaxSum = Number(
+    validLines
+      .filter((it) => it.apply_tax !== false)
+      .reduce((s, it) => s + Number(it.tax || 0), 0)
+      .toFixed(2)
+  );
+  const taxRateNum = Math.max(0, Number(row.tax_rate || 0));
+  const taxVal =
+    validLines.length > 0
+      ? lineTaxSum > 0
+        ? lineTaxSum
+        : taxRateNum > 0
+        ? Number(((taxableSub * taxRateNum) / 100).toFixed(2))
+        : 0
+      : row.tax_rate !== '' && taxRateNum > 0
+      ? Number(((orig * taxRateNum) / 100).toFixed(2))
+      : Math.max(0, Number(row.total_tax || 0));
+
   return {
     ...row,
-    total_price: Number((orig + serviceCharge + tax + otherCharges).toFixed(2)),
+    original_total_price: validLines.length > 0 ? orig : row.original_total_price,
+    total_tax: validLines.length > 0 ? taxVal : row.total_tax,
+    extra_charge_amount: extraAmt,
+    total_price: Number((orig + extraAmt + taxVal).toFixed(2)),
   };
 }
 
 function recalcIncomeRow(row: ScannedIncomeDraft): ScannedIncomeDraft {
-  const validLines = row.items_line.filter((it) => it.items_name.trim().length > 0);
-  if (validLines.length > 0) {
-    const orig = Number(
-      validLines
-        .reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)) * Number(it.original_price || 0), 0)
-        .toFixed(2)
-    );
-    const tax = Number(validLines.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2));
-    const total = Number(validLines.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2));
-    return {
-      ...row,
-      original_total_price: orig,
-      total_tax: tax,
-      total_amount: total,
-    };
-  }
-  const amt = Number(row.total_amount || 0);
+  const amt = Math.max(0, Number(row.total_amount || 0));
   return {
     ...row,
     original_total_price: amt,
-    total_tax: 0,
+    total_tax: Number(row.total_tax || 0),
   };
 }
 
@@ -233,36 +259,43 @@ export function AiDocumentScanModal({
 
         const ext = res.extracted || {};
         const finalDocImage = compressedImage || ext.document_image || '';
-        const mappedLines: ScanLineItem[] = Array.isArray(ext.items_line)
-          ? ext.items_line.map((it: any) => ({
-              items_name: formatLabel(it.items_name || it.item_name || ''),
-              quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
-              unit_price:
-                it.unit_price !== null && it.unit_price !== undefined
-                  ? Number(it.unit_price)
-                  : Number(it.original_price || 0),
-              original_price: Number(it.original_price || 0),
-              tax: Number(it.tax || 0),
-              total_price: Number(it.total_price || 0),
-            }))
-          : [];
 
         if (mode === 'expense') {
+          const mappedLines: ScanLineItem[] = Array.isArray(ext.items_line)
+            ? ext.items_line.map((it: any) => ({
+                items_name: String(it.items_name || it.item_name || '').trim(),
+                quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+                unit_price:
+                  it.unit_price !== null && it.unit_price !== undefined
+                    ? Number(it.unit_price)
+                    : Number(it.original_price || 0),
+                original_price: Number(it.original_price ?? it.unit_price ?? 0),
+                tax: Number(it.tax || 0),
+                total_price: Number(it.total_price || 0),
+                apply_tax: it.apply_tax !== undefined ? Boolean(it.apply_tax) : true,
+                apply_extra_charge: it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true,
+              }))
+            : [];
+
           const defaultCat = categories[0]?.name || 'other';
           const defaultPm = paymentMethods[0]?.name || 'cash';
+          const extraType: 'percent' | 'fixed' =
+            String(ext.extra_charge_type || 'fixed').toLowerCase() === 'percent' ? 'percent' : 'fixed';
+          const extraVal = Number(ext.extra_charge_value ?? ext.extra_charge_amount ?? 0);
+
           const draft: ScannedExpenseDraft = recalcExpenseRow({
             _draftId: makeDraftId(),
             _fileName: file.name,
-            items_name: formatLabel(ext.items_name || ext.item_name || file.name.replace(/\.[^.]+$/, '')),
+            items_name: String(ext.items_name || ext.item_name || file.name.replace(/\.[^.]+$/, '')).trim(),
             category: ext.category || defaultCat,
             date: ext.date || new Date().toISOString().slice(0, 10),
             time: ext.time || '',
             original_total_price: Number(ext.original_total_price || 0),
-            tax_rate: Number(ext.tax_rate || 0),
+            tax_rate: ext.tax_rate ? Number(ext.tax_rate) : '',
             total_tax: Number(ext.total_tax || 0),
-            service_charge_rate: Number(ext.service_charge_rate || 0),
-            service_charge: Number(ext.service_charge || 0),
-            other_charges: Number(ext.other_charges || 0),
+            extra_charge_type: extraType,
+            extra_charge_value: extraVal > 0 ? extraVal : '',
+            extra_charge_amount: Number(ext.extra_charge_amount || 0),
             total_price: Number(ext.total_price || 0),
             payment_method: ext.payment_method || defaultPm,
             entry_source: 'ai_scan',
@@ -279,11 +312,11 @@ export function AiDocumentScanModal({
           const draft: ScannedIncomeDraft = recalcIncomeRow({
             _draftId: makeDraftId(),
             _fileName: file.name,
-            income_name: formatLabel(ext.income_name || file.name.replace(/\.[^.]+$/, '')),
+            income_name: String(ext.income_name || file.name.replace(/\.[^.]+$/, '')).trim(),
             category: ext.category || defaultCat,
             reference: ext.reference ? String(ext.reference).toUpperCase() : '',
             date: ext.date || new Date().toISOString().slice(0, 10),
-            time: ext.time || new Date().toTimeString().slice(0, 8),
+            time: ext.time || '',
             original_total_price: Number(ext.original_total_price || 0),
             total_tax: Number(ext.total_tax || 0),
             total_amount: Number(ext.total_amount || 0),
@@ -291,7 +324,6 @@ export function AiDocumentScanModal({
             entry_source: 'ai_scan',
             notes: ext.notes || '',
             document_image: finalDocImage,
-            items_line: mappedLines,
           });
           setIncomeRows((prev) => [...prev, draft]);
           setExpandedRowIds((prev) => ({ ...prev, [draft._draftId]: true }));
@@ -323,14 +355,25 @@ export function AiDocumentScanModal({
     }
   };
 
-  // 2. 更新 Expense 预览行及明细行
+  // 2. 更新 Expense 预览字段、Tax % 联动、明细行及单行 Tax/Extra 开关
   const updateExpenseField = (draftId: string, field: keyof ScannedExpenseDraft, value: string) => {
     setRowError('');
     setExpenseRows((prev) =>
       prev.map((row) => {
         if (row._draftId !== draftId) return row;
-        const updated = { ...row, [field]: value };
-        return recalcExpenseRow(updated);
+        if (field === 'tax_rate') {
+          const rateNum = Math.max(0, Number(value || 0));
+          const updatedLines = row.items_line.map((it) => {
+            const qty = Math.max(1, Number(it.quantity || 1));
+            const unit = Math.max(0, Number(it.original_price || 0));
+            const sub = qty * unit;
+            if (it.apply_tax === false) return { ...it, tax: 0, total_price: Number(sub.toFixed(2)) };
+            const lineTax = value === '' ? 0 : Number(((sub * rateNum) / 100).toFixed(2));
+            return { ...it, tax: lineTax, total_price: Number((sub + lineTax).toFixed(2)) };
+          });
+          return recalcExpenseRow({ ...row, tax_rate: value, items_line: updatedLines });
+        }
+        return recalcExpenseRow({ ...row, [field]: value });
       })
     );
   };
@@ -342,21 +385,45 @@ export function AiDocumentScanModal({
         if (row._draftId !== draftId) return row;
         const lines = [...row.items_line];
         const item = { ...lines[lineIdx], [field]: value };
-        const qty = Math.max(0, Number(item.quantity || 0));
-        const orig = Number(item.original_price || 0);
-        const tax = Number(item.tax || 0);
+        const qty = Math.max(1, Number(item.quantity || 1));
+        const orig = Math.max(0, Number(item.original_price || 0));
+        const applyTax = item.apply_tax !== false;
+        const taxRateNum = Math.max(0, Number(row.tax_rate || 0));
+        const tax = !applyTax
+          ? 0
+          : field === 'tax'
+          ? Math.max(0, Number(value || 0))
+          : taxRateNum > 0
+          ? Number(((qty * orig * taxRateNum) / 100).toFixed(2))
+          : Math.max(0, Number(item.tax || 0));
+        item.tax = tax;
+        item.unit_price = orig;
         item.total_price = Number((qty * orig + tax).toFixed(2));
         lines[lineIdx] = item;
-        const nextRow: ScannedExpenseDraft = { ...row, items_line: lines };
-        if (field === 'tax') {
-          nextRow.total_tax = Number(
-            lines
-              .filter((it) => it.items_name.trim().length > 0)
-              .reduce((s, it) => s + Number(it.tax || 0), 0)
-              .toFixed(2)
-          );
+        return recalcExpenseRow({ ...row, items_line: lines });
+      })
+    );
+  };
+
+  const toggleExpenseLineFlag = (draftId: string, lineIdx: number, flag: 'apply_tax' | 'apply_extra_charge') => {
+    setExpenseRows((prev) =>
+      prev.map((row) => {
+        if (row._draftId !== draftId) return row;
+        const lines = [...row.items_line];
+        const item = { ...lines[lineIdx] };
+        const nextVal = !(item[flag] !== false);
+        item[flag] = nextVal;
+        if (flag === 'apply_tax') {
+          const qty = Math.max(1, Number(item.quantity || 1));
+          const orig = Math.max(0, Number(item.original_price || 0));
+          const sub = qty * orig;
+          const rateNum = Math.max(0, Number(row.tax_rate || 0));
+          const tax = !nextVal ? 0 : rateNum > 0 ? Number(((sub * rateNum) / 100).toFixed(2)) : 0;
+          item.tax = tax;
+          item.total_price = Number((sub + tax).toFixed(2));
         }
-        return recalcExpenseRow(nextRow);
+        lines[lineIdx] = item;
+        return recalcExpenseRow({ ...row, items_line: lines });
       })
     );
   };
@@ -369,7 +436,7 @@ export function AiDocumentScanModal({
               ...row,
               items_line: [
                 ...row.items_line,
-                { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
+                { items_name: '', quantity: 1, unit_price: '', original_price: '', tax: 0, total_price: 0, apply_tax: true, apply_extra_charge: true },
               ],
             }
           : row
@@ -391,57 +458,13 @@ export function AiDocumentScanModal({
     setExpenseRows((prev) => prev.filter((r) => r._draftId !== draftId));
   };
 
-  // 3. 更新 Income 预览行及明细行
+  // 3. 更新 Income 预览行（无 Items Line）
   const updateIncomeField = (draftId: string, field: keyof ScannedIncomeDraft, value: string) => {
     setRowError('');
     setIncomeRows((prev) =>
       prev.map((row) => {
         if (row._draftId !== draftId) return row;
-        const updated = { ...row, [field]: value };
-        return recalcIncomeRow(updated);
-      })
-    );
-  };
-
-  const updateIncomeLineItem = (draftId: string, lineIdx: number, field: keyof ScanLineItem, value: string) => {
-    setRowError('');
-    setIncomeRows((prev) =>
-      prev.map((row) => {
-        if (row._draftId !== draftId) return row;
-        const lines = [...row.items_line];
-        const item = { ...lines[lineIdx], [field]: value };
-        const qty = Math.max(0, Number(item.quantity || 0));
-        const orig = Number(item.original_price || 0);
-        const tax = Number(item.tax || 0);
-        item.total_price = Number((qty * orig + tax).toFixed(2));
-        lines[lineIdx] = item;
-        return recalcIncomeRow({ ...row, items_line: lines });
-      })
-    );
-  };
-
-  const addIncomeLineItem = (draftId: string) => {
-    setIncomeRows((prev) =>
-      prev.map((row) =>
-        row._draftId === draftId
-          ? {
-              ...row,
-              items_line: [
-                ...row.items_line,
-                { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
-              ],
-            }
-          : row
-      )
-    );
-  };
-
-  const removeIncomeLineItem = (draftId: string, lineIdx: number) => {
-    setIncomeRows((prev) =>
-      prev.map((row) => {
-        if (row._draftId !== draftId) return row;
-        const lines = row.items_line.filter((_, i) => i !== lineIdx);
-        return recalcIncomeRow({ ...row, items_line: lines });
+        return recalcIncomeRow({ ...row, [field]: value });
       })
     );
   };
@@ -461,7 +484,7 @@ export function AiDocumentScanModal({
       );
       if (invalidIdx !== -1) {
         setRowError(
-          `Row #${invalidIdx + 1} requires a valid Items Name, Date, and Total Price greater than 0.`
+          `Document #${invalidIdx + 1} requires a valid Items Name, Date, and Total Price greater than 0.`
         );
         return;
       }
@@ -484,9 +507,9 @@ export function AiDocumentScanModal({
             original_total_price: Number(row.original_total_price || 0),
             tax_rate: Number(row.tax_rate || 0),
             total_tax: Number(row.total_tax || 0),
-            service_charge_rate: Number(row.service_charge_rate || 0),
-            service_charge: Number(row.service_charge || 0),
-            other_charges: Number(row.other_charges || 0),
+            extra_charge_type: row.extra_charge_type,
+            extra_charge_value: Number(row.extra_charge_value || 0),
+            extra_charge_amount: Number(row.extra_charge_amount || 0),
             total_price: Number(row.total_price || 0),
             notes: (row.notes || '').trim(),
             document_image: row.document_image || '',
@@ -496,8 +519,10 @@ export function AiDocumentScanModal({
               unit_price:
                 String(it.original_price ?? '').trim() !== '' ? Number(it.original_price) : null,
               original_price: Number(it.original_price || 0),
-              tax: Number(it.tax || 0),
+              tax: it.apply_tax === false ? 0 : Number(it.tax || 0),
               total_price: Number(it.total_price || 0),
+              apply_tax: it.apply_tax !== false,
+              apply_extra_charge: it.apply_extra_charge !== false,
             })),
           };
           try {
@@ -509,9 +534,7 @@ export function AiDocumentScanModal({
         }
 
         setExpenseRows(failedRows);
-        if (savedCount > 0) {
-          await onSubmitted();
-        }
+        if (savedCount > 0) await onSubmitted();
         if (failedRows.length === 0) {
           showSuccess(
             'Saved To Database',
@@ -533,7 +556,7 @@ export function AiDocumentScanModal({
       );
       if (invalidIdx !== -1) {
         setRowError(
-          `Row #${invalidIdx + 1} requires a valid Income Name, Date, and Total Amount greater than 0.`
+          `Document #${invalidIdx + 1} requires a valid Income Name, Date, and Total Amount greater than 0.`
         );
         return;
       }
@@ -543,46 +566,20 @@ export function AiDocumentScanModal({
       let savedCount = 0;
       try {
         for (const row of incomeRows) {
-          const validLines = row.items_line.filter((it) => it.items_name.trim().length > 0);
-          const origSum =
-            validLines.length > 0
-              ? Number(
-                  validLines
-                    .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Number(it.original_price || 0), 0)
-                    .toFixed(2)
-                )
-              : Number(row.total_amount || 0);
-          const taxSum =
-            validLines.length > 0
-              ? Number(validLines.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2))
-              : 0;
-          const totalSum =
-            validLines.length > 0
-              ? Number(validLines.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2))
-              : Number(row.total_amount || 0);
-
+          const totalSum = Number(row.total_amount || 0);
           const payload = {
             income_name: row.income_name.trim().toLowerCase(),
             category: (row.category || 'salary').toLowerCase(),
             reference: (row.reference || '').trim().toLowerCase(),
             date: row.date,
             time: (row.time || '').trim() || new Date().toTimeString().slice(0, 8),
-            original_total_price: origSum,
-            total_tax: taxSum,
+            original_total_price: totalSum,
+            total_tax: Number(row.total_tax || 0),
             total_amount: totalSum,
             currency: row.currency || currency || 'MYR',
             entry_source: 'ai_scan',
             notes: (row.notes || '').trim(),
             document_image: row.document_image || '',
-            items_line: validLines.map((it) => ({
-              items_name: it.items_name.trim().toLowerCase(),
-              quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
-              unit_price:
-                String(it.original_price ?? '').trim() !== '' ? Number(it.original_price) : null,
-              original_price: Number(it.original_price || 0),
-              tax: Number(it.tax || 0),
-              total_price: Number(it.total_price || 0),
-            })),
           };
           try {
             await withMinDelay(apiRequest('/income', { method: 'POST', body: payload }), 200);
@@ -593,9 +590,7 @@ export function AiDocumentScanModal({
         }
 
         setIncomeRows(failedRows);
-        if (savedCount > 0) {
-          await onSubmitted();
-        }
+        if (savedCount > 0) await onSubmitted();
         if (failedRows.length === 0) {
           showSuccess(
             'Saved To Database',
@@ -627,20 +622,20 @@ export function AiDocumentScanModal({
       maxWidthClass="max-w-6xl"
     >
       <div className="space-y-4 text-xs">
-        {/* 上传与结果统一工作框 */}
-        <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-4">
+        {/* 上传与结果统一工作框（全宽度响应式，绝无横向裁切） */}
+        <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#1E293B] bg-[#F8FAFC] dark:bg-[#0B1220] p-3.5 sm:p-4 space-y-4">
           {/* 顶部上传区 */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E2E8F0] dark:border-[#1E293B]">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white border border-[#E2E8F0] flex items-center justify-center shrink-0">
-                <FileImage className="w-4 h-4 text-[#0F172A]" />
+              <div className="w-9 h-9 rounded-xl bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-center shrink-0">
+                <FileImage className="w-4 h-4 text-[#0F172A] dark:text-[#F8FAFC]" />
               </div>
               <div className="min-w-0">
-                <div className="font-display font-bold text-sm text-[#0F172A] break-words">
+                <div className="font-display font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC] break-words">
                   Upload Document Image (JPG, PNG, WebP, PDF)
                 </div>
                 <p className="text-[11px] text-[#64748B] mt-0.5 break-words">
-                  AI extracts the fields into the preview table below. Nothing is saved until you click Submit.
+                  AI extracts the fields into the editable cards below. Nothing is saved until you click Submit.
                 </p>
               </div>
             </div>
@@ -669,7 +664,7 @@ export function AiDocumentScanModal({
             </div>
           </div>
 
-          {/* 扫描进度条（Light & Dark 自适应，扫描期间清晰反馈实时进度与阶段） */}
+          {/* 扫描进度条 */}
           {scanning && (
             <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/35 bg-indigo-50/75 dark:bg-[#131B2E] p-3.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -702,1306 +697,609 @@ export function AiDocumentScanModal({
             </div>
           )}
 
-          {/* 提取结果展示区 */}
+          {/* 提取结果展示区（全响应式无裁切卡片，兼容 Desktop / iPad / Mobile） */}
           {rowsCount === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-white px-4 py-10 text-center space-y-2">
-              <p className="font-semibold text-sm text-[#334155]">
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] px-4 py-10 text-center space-y-2">
+              <p className="font-semibold text-sm text-[#334155] dark:text-[#E2E8F0]">
                 No Document Scanned Yet
               </p>
               <p className="text-xs text-[#64748B] max-w-md mx-auto break-words">
-                Click <span className="font-semibold text-[#0F172A]">Upload Image</span> above to scan your{' '}
+                Click <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Upload Image</span> above to scan your{' '}
                 {mode === 'expense' ? 'expense receipt or invoice' : 'payslip, sales slip, or transfer receipt'}.
                 Extracted records will appear here for direct editing before saving.
               </p>
             </div>
           ) : mode === 'expense' ? (
-            <>
-              {/* Desktop / Tablet: 与主表完全一致的列 */}
-              <div className="hidden md:block rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E5E7EB]">
-                      <tr>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[180px]">Items Name</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[130px]">Category</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[140px]">Date</th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap min-w-[125px]">
-                          Original Total Price
-                        </th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap min-w-[100px]">
-                          Total Tax
-                        </th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap min-w-[115px]">
-                          Total Price
-                        </th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[115px]">Time</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[135px]">Payment Method</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Entry Source</th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F1F5F9]">
-                      {expenseRows.map((row, idx) => {
-                        const isExpanded = Boolean(expandedRowIds[row._draftId]);
-                        const hasLines = row.items_line.filter((it) => it.items_name.trim()).length > 0;
-                        return (
-                          <React.Fragment key={row._draftId}>
-                            <tr className="align-top">
-                              <td className="px-3 py-2.5 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
-                                {idx + 1}
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="text"
-                                  value={row.items_name}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'items_name', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                  placeholder="Items Name"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpand(row._draftId)}
-                                  className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30 dark:hover:bg-indigo-500/25 transition"
-                                >
-                                  {isExpanded ? (
-                                    <ChevronUp className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {row.items_line.length} Line Item{row.items_line.length === 1 ? '' : 's'}
-                                  </span>
-                                </button>
-                              </td>
-                              <td className="px-3 py-2">
-                                <select
-                                  value={row.category}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'category', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                >
-                                  {categories.map((c) => (
-                                    <option key={c.id} value={c.name}>
-                                      {formatLabel(c.name)}
-                                    </option>
-                                  ))}
-                                  {!categories.some((c) => c.name === row.category) && (
-                                    <option value={row.category}>{formatLabel(row.category)}</option>
-                                  )}
-                                </select>
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="date"
-                                  value={row.date}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'date', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  disabled={hasLines}
-                                  value={row.original_total_price}
-                                  onChange={(e) =>
-                                    updateExpenseField(row._draftId, 'original_total_price', e.target.value)
-                                  }
-                                  className="ledger-input py-1.5 text-xs text-right tabular-nums"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={row.total_tax}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'total_tax', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs text-right tabular-nums"
-                                />
-                              </td>
-                              <td className="px-3 py-2.5 text-right font-bold text-sm tabular-nums text-[#0F172A] whitespace-nowrap">
-                                <div>{formatCurrency(row.total_price, row.currency)}</div>
-                                {Number(row.service_charge || 0) !== 0 && (
-                                  <div className="text-[10px] font-medium text-[#64748B]">
-                                    SC: {Number(row.service_charge).toFixed(2)}
-                                  </div>
-                                )}
-                                {Number(row.other_charges || 0) !== 0 && (
-                                  <div className="text-[10px] font-medium text-[#64748B]">
-                                    Adj: {Number(row.other_charges) > 0 ? '+' : ''}
-                                    {Number(row.other_charges).toFixed(2)}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="time"
-                                  step="1"
-                                  value={row.time}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'time', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <select
-                                  value={row.payment_method}
-                                  onChange={(e) => updateExpenseField(row._draftId, 'payment_method', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                >
-                                  {paymentMethods.map((p) => (
-                                    <option key={p.id} value={p.name}>
-                                      {formatLabel(p.name)}
-                                    </option>
-                                  ))}
-                                  {!paymentMethods.some((p) => p.name === row.payment_method) && (
-                                    <option value={row.payment_method}>{formatLabel(row.payment_method)}</option>
-                                  )}
-                                </select>
-                              </td>
-                              <td className="px-3 py-2.5 text-[#475569] whitespace-nowrap">
-                                {formatLabel(row.entry_source)}
-                              </td>
-                              <td className="px-3 py-2 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => deleteExpenseRow(row._draftId)}
-                                  className="btn-secondary py-1.5 px-2 text-xs text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2]"
-                                  title="Delete Row"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-
-                            {/* 可展开修改的 Items Line 明细 + 服务费/四舍五入微调 */}
-                            {isExpanded && (
-                              <tr className="bg-indigo-50/60 dark:bg-indigo-950/30">
-                                <td colSpan={11} className="px-4 py-3.5">
-                                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-[#131B2E] p-3.5 space-y-3">
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25">
-                                      <div>
-                                        <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200 mb-1">
-                                          Service Charge ({row.currency})
-                                        </label>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0"
-                                          value={row.service_charge}
-                                          onChange={(e) =>
-                                            updateExpenseField(row._draftId, 'service_charge', e.target.value)
-                                          }
-                                          className="ledger-input py-1 text-xs tabular-nums"
-                                        />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200 mb-1">
-                                          Rounding / Other Adjustments ({row.currency})
-                                        </label>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          value={row.other_charges}
-                                          onChange={(e) =>
-                                            updateExpenseField(row._draftId, 'other_charges', e.target.value)
-                                          }
-                                          className="ledger-input py-1 text-xs tabular-nums"
-                                        />
-                                      </div>
-                                    </div>
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-semibold text-indigo-800 dark:text-indigo-300">
-                                        Items Line ({row.items_line.length})
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => addExpenseLineItem(row._draftId)}
-                                        className="btn-secondary py-1 px-2 text-[11px]"
-                                      >
-                                        <Plus className="w-3 h-3" />
-                                        <span>Add Line Item</span>
-                                      </button>
-                                    </div>
-                                    {row.items_line.length === 0 ? (
-                                      <p className="text-[11px] text-indigo-700/80 dark:text-indigo-200/75">
-                                        No line items extracted. You can edit Original Total Price directly or add line items.
-                                      </p>
-                                    ) : (
-                                      <div className="space-y-2">
-                                        {row.items_line.map((it, lIdx) => (
-                                          <div
-                                            key={lIdx}
-                                            className="grid grid-cols-12 gap-2.5 items-end bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25"
-                                          >
-                                            <div className="col-span-4">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Item Name
-                                              </label>
-                                              <input
-                                                type="text"
-                                                placeholder="Item Name"
-                                                value={it.items_name}
-                                                onChange={(e) =>
-                                                  updateExpenseLineItem(row._draftId, lIdx, 'items_name', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Quantity
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="1"
-                                                step="1"
-                                                placeholder="Qty"
-                                                value={it.quantity}
-                                                onChange={(e) =>
-                                                  updateExpenseLineItem(row._draftId, lIdx, 'quantity', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Unit Price
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="0"
-                                                step="0.01"
-                                                placeholder="Price"
-                                                value={it.original_price}
-                                                onChange={(e) =>
-                                                  updateExpenseLineItem(
-                                                    row._draftId,
-                                                    lIdx,
-                                                    'original_price',
-                                                    e.target.value
-                                                  )
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Tax
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="0"
-                                                step="0.01"
-                                                placeholder="Tax"
-                                                value={it.tax}
-                                                onChange={(e) =>
-                                                  updateExpenseLineItem(row._draftId, lIdx, 'tax', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-1 text-right">
-                                              <span className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Total
-                                              </span>
-                                              <div className="py-1 font-bold tabular-nums text-indigo-900 dark:text-indigo-200">
-                                                {Number(it.total_price || 0).toFixed(2)}
-                                              </div>
-                                            </div>
-                                            <div className="col-span-1 flex justify-end pb-0.5">
-                                              <button
-                                                type="button"
-                                                onClick={() => removeExpenseLineItem(row._draftId, lIdx)}
-                                                className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-red-950/50"
-                                                title="Delete Line Item"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              </button>
-                                            </div>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    )}
-
-                                    {/* 单据图片预览框 + 其他信息大号分组 Notes */}
-                                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-1">
-                                      <div className="lg:col-span-4 bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <label className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                            Document Image
-                                          </label>
-                                          <div className="flex items-center gap-1.5">
-                                            <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
-                                              <span>{row.document_image ? 'Replace' : 'Upload'}</span>
-                                              <input
-                                                type="file"
-                                                accept="image/*"
-                                                className="hidden"
-                                                onChange={async (ev) => {
-                                                  const f = ev.target.files?.[0];
-                                                  if (!f) return;
-                                                  const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
-                                                  if (dataUrl) updateExpenseField(row._draftId, 'document_image', dataUrl);
-                                                  ev.target.value = '';
-                                                }}
-                                              />
-                                            </label>
-                                            {row.document_image && (
-                                              <button
-                                                type="button"
-                                                onClick={() => updateExpenseField(row._draftId, 'document_image', '')}
-                                                className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] hover:bg-[#FEF2F2] dark:border-red-500/30 dark:hover:bg-red-950/40"
-                                              >
-                                                Remove
-                                              </button>
-                                            )}
-                                          </div>
-                                        </div>
-                                        {row.document_image ? (
-                                          <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center overflow-hidden">
-                                            <img
-                                              src={row.document_image}
-                                              alt={row.items_name || 'Receipt Document'}
-                                              className="max-h-44 w-full object-contain rounded"
-                                            />
-                                          </div>
-                                        ) : (
-                                          <div className="h-32 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
-                                            No image attached
-                                          </div>
-                                        )}
-                                      </div>
-
-                                      <div className="lg:col-span-8 bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-1.5">
-                                        <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                          Notes (Extra Document Details)
-                                        </label>
-                                        <textarea
-                                          rows={6}
-                                          value={row.notes}
-                                          onChange={(e) => updateExpenseField(row._draftId, 'notes', e.target.value)}
-                                          placeholder="Additional receipt details organized by section (e.g. [Merchant Info], [Receipt Details], [Payment & Discounts])..."
-                                          className="ledger-input text-xs min-h-[145px] leading-relaxed whitespace-pre-wrap"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                </td>
-                              </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Mobile View: 完整卡片表单，零重叠、零截断 */}
-              <div className="md:hidden space-y-3">
-                {expenseRows.map((row, idx) => {
-                  const isExpanded = Boolean(expandedRowIds[row._draftId]);
-                  const hasLines = row.items_line.filter((it) => it.items_name.trim()).length > 0;
-                  return (
-                    <div
-                      key={row._draftId}
-                      className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
-                        <div className="font-semibold text-[#0F172A] break-words">
-                          #{idx + 1} · {formatCurrency(row.total_price, row.currency)}
-                        </div>
+            <div className="space-y-4">
+              {expenseRows.map((row, idx) => {
+                const isExpanded = Boolean(expandedRowIds[row._draftId]);
+                const hasLines = row.items_line.filter((it) => it.items_name.trim()).length > 0;
+                return (
+                  <div
+                    key={row._draftId}
+                    className="rounded-xl border border-[#E2E8F0] dark:border-[#1E293B] bg-white dark:bg-[#0F172A] p-3.5 sm:p-4 space-y-3.5"
+                  >
+                    {/* 顶部摘要栏 */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#F1F5F9] dark:border-[#1E293B]">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono font-bold text-[#475569] dark:text-[#CBD5E1]">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC] break-words">
+                          {row.items_name || 'Untitled Expense'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                          Total: {formatCurrency(row.total_price, row.currency)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(row._draftId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30 transition"
+                        >
+                          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          <span>
+                            {isExpanded ? 'Hide Details' : `Details & Items (${row.items_line.length})`}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => deleteExpenseRow(row._draftId)}
-                          className="btn-secondary py-1 px-2 text-xs text-[#DC2626]"
+                          className="btn-secondary py-1 px-2 text-xs text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2]"
+                          title="Delete Document"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
                         </button>
                       </div>
+                    </div>
 
-                      <div className="grid grid-cols-1 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Items Name</label>
-                          <input
-                            type="text"
-                            value={row.items_name}
-                            onChange={(e) => updateExpenseField(row._draftId, 'items_name', e.target.value)}
-                            className="ledger-input py-1.5 text-xs"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Category</label>
-                            <select
-                              value={row.category}
-                              onChange={(e) => updateExpenseField(row._draftId, 'category', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            >
-                              {categories.map((c) => (
-                                <option key={c.id} value={c.name}>
-                                  {formatLabel(c.name)}
-                                </option>
-                              ))}
-                              {!categories.some((c) => c.name === row.category) && (
-                                <option value={row.category}>{formatLabel(row.category)}</option>
-                              )}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
-                              Payment Method
-                            </label>
-                            <select
-                              value={row.payment_method}
-                              onChange={(e) => updateExpenseField(row._draftId, 'payment_method', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            >
-                              {paymentMethods.map((p) => (
-                                <option key={p.id} value={p.name}>
-                                  {formatLabel(p.name)}
-                                </option>
-                              ))}
-                              {!paymentMethods.some((p) => p.name === row.payment_method) && (
-                                <option value={row.payment_method}>{formatLabel(row.payment_method)}</option>
-                              )}
-                            </select>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Date</label>
-                            <input
-                              type="date"
-                              value={row.date}
-                              onChange={(e) => updateExpenseField(row._draftId, 'date', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Time</label>
-                            <input
-                              type="time"
-                              step="1"
-                              value={row.time}
-                              onChange={(e) => updateExpenseField(row._draftId, 'time', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
-                              Original Total Price
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              disabled={hasLines}
-                              value={row.original_total_price}
-                              onChange={(e) =>
-                                updateExpenseField(row._draftId, 'original_total_price', e.target.value)
-                              }
-                              className="ledger-input py-1.5 text-xs tabular-nums"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Total Tax</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={row.total_tax}
-                              onChange={(e) => updateExpenseField(row._draftId, 'total_tax', e.target.value)}
-                              className="ledger-input py-1.5 text-xs tabular-nums"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between pt-1 text-[11px] text-[#64748B]">
-                          <span>Entry Source: {formatLabel(row.entry_source)}</span>
-                          <button
-                            type="button"
-                            onClick={() => toggleExpand(row._draftId)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30"
-                          >
-                            {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                            <span>Items Line ({row.items_line.length})</span>
-                          </button>
-                        </div>
-
-                        {isExpanded && (
-                          <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-[#131B2E] border border-indigo-200/80 dark:border-indigo-500/30 space-y-2.5">
-                            <div className="grid grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-[10px] font-semibold text-indigo-800 dark:text-indigo-200 mb-0.5">
-                                  Service Charge
-                                </label>
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={row.service_charge}
-                                  onChange={(e) =>
-                                    updateExpenseField(row._draftId, 'service_charge', e.target.value)
-                                  }
-                                  className="ledger-input py-1 text-xs tabular-nums"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-semibold text-indigo-800 dark:text-indigo-200 mb-0.5">
-                                  Rounding / Adj
-                                </label>
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  value={row.other_charges}
-                                  onChange={(e) =>
-                                    updateExpenseField(row._draftId, 'other_charges', e.target.value)
-                                  }
-                                  className="ledger-input py-1 text-xs tabular-nums"
-                                />
-                              </div>
-                            </div>
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-indigo-800 dark:text-indigo-300">Items Line</span>
-                              <button
-                                type="button"
-                                onClick={() => addExpenseLineItem(row._draftId)}
-                                className="btn-secondary py-1 px-2 text-[11px]"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>Add</span>
-                              </button>
-                            </div>
-                            {row.items_line.map((it, lIdx) => (
-                              <div
-                                key={lIdx}
-                                className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-2"
-                              >
-                                <div className="flex items-end gap-2">
-                                  <div className="flex-1 min-w-0">
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Item Name
-                                    </label>
-                                    <input
-                                      type="text"
-                                      placeholder="Item Name"
-                                      value={it.items_name}
-                                      onChange={(e) =>
-                                        updateExpenseLineItem(row._draftId, lIdx, 'items_name', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs"
-                                    />
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeExpenseLineItem(row._draftId, lIdx)}
-                                    className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-red-950/50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1.5">
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Quantity
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      placeholder="Qty"
-                                      value={it.quantity}
-                                      onChange={(e) =>
-                                        updateExpenseLineItem(row._draftId, lIdx, 'quantity', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Unit Price
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      placeholder="Price"
-                                      value={it.original_price}
-                                      onChange={(e) =>
-                                        updateExpenseLineItem(row._draftId, lIdx, 'original_price', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Tax
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      placeholder="Tax"
-                                      value={it.tax}
-                                      onChange={(e) =>
-                                        updateExpenseLineItem(row._draftId, lIdx, 'tax', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-
-                            {/* Mobile: Document Image + Large Sectioned Notes */}
-                            <div className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                  Document Image
-                                </label>
-                                <div className="flex items-center gap-1.5">
-                                  <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
-                                    <span>{row.document_image ? 'Replace' : 'Upload'}</span>
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      className="hidden"
-                                      onChange={async (ev) => {
-                                        const f = ev.target.files?.[0];
-                                        if (!f) return;
-                                        const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
-                                        if (dataUrl) updateExpenseField(row._draftId, 'document_image', dataUrl);
-                                        ev.target.value = '';
-                                      }}
-                                    />
-                                  </label>
-                                  {row.document_image && (
-                                    <button
-                                      type="button"
-                                      onClick={() => updateExpenseField(row._draftId, 'document_image', '')}
-                                      className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] dark:border-red-500/30"
-                                    >
-                                      Remove
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                              {row.document_image ? (
-                                <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5">
-                                  <img
-                                    src={row.document_image}
-                                    alt={row.items_name || 'Receipt Document'}
-                                    className="max-h-48 w-full object-contain rounded"
-                                  />
-                                </div>
-                              ) : (
-                                <div className="h-24 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
-                                  No image attached
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-1">
-                              <label className="block text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                Notes (Extra Document Details)
-                              </label>
-                              <textarea
-                                rows={6}
-                                value={row.notes}
-                                onChange={(e) => updateExpenseField(row._draftId, 'notes', e.target.value)}
-                                placeholder="Additional receipt details organized by section..."
-                                className="ledger-input text-xs min-h-[140px] leading-relaxed whitespace-pre-wrap"
-                              />
-                            </div>
-                          </div>
-                        )}
+                    {/* 主表字段网格（全响应，零溢出） */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Items Name (Merchant / Store)</label>
+                        <input
+                          type="text"
+                          value={row.items_name}
+                          onChange={(e) => updateExpenseField(row._draftId, 'items_name', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                          placeholder="Full merchant or store name"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Category</label>
+                        <select
+                          value={row.category}
+                          onChange={(e) => updateExpenseField(row._draftId, 'category', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {formatLabel(c.name)}
+                            </option>
+                          ))}
+                          {!categories.some((c) => c.name === row.category) && (
+                            <option value={row.category}>{formatLabel(row.category)}</option>
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Payment Method</label>
+                        <select
+                          value={row.payment_method}
+                          onChange={(e) => updateExpenseField(row._draftId, 'payment_method', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        >
+                          {paymentMethods.map((p) => (
+                            <option key={p.id} value={p.name}>
+                              {formatLabel(p.name)}
+                            </option>
+                          ))}
+                          {!paymentMethods.some((p) => p.name === row.payment_method) && (
+                            <option value={row.payment_method}>{formatLabel(row.payment_method)}</option>
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Date</label>
+                        <input
+                          type="date"
+                          value={row.date}
+                          onChange={(e) => updateExpenseField(row._draftId, 'date', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Time (Optional)</label>
+                        <input
+                          type="time"
+                          step="1"
+                          value={row.time}
+                          onChange={(e) => updateExpenseField(row._draftId, 'time', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
+                          Subtotal ({row.currency}) {hasLines ? '(From Items)' : ''}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          disabled={hasLines}
+                          value={row.original_total_price}
+                          onChange={(e) => updateExpenseField(row._draftId, 'original_total_price', e.target.value)}
+                          className="ledger-input py-1.5 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Total Tax ({row.currency})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          disabled={hasLines}
+                          value={row.total_tax}
+                          onChange={(e) => updateExpenseField(row._draftId, 'total_tax', e.target.value)}
+                          className="ledger-input py-1.5 text-xs tabular-nums"
+                        />
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <>
-              {/* Desktop / Tablet: Income 预览表，与主表完全一致的列 */}
-              <div className="hidden md:block rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E5E7EB]">
-                      <tr>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[190px]">Income Name</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[130px]">Category</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[130px]">Reference</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[140px]">Date</th>
-                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[115px]">Time</th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap min-w-[130px]">
-                          Total Amount
-                        </th>
-                        <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F1F5F9]">
-                      {incomeRows.map((row, idx) => {
-                        const isExpanded = Boolean(expandedRowIds[row._draftId]);
-                        const hasLines = row.items_line.filter((it) => it.items_name.trim()).length > 0;
-                        return (
-                          <React.Fragment key={row._draftId}>
-                            <tr className="align-top">
-                              <td className="px-3 py-2.5 font-mono font-semibold text-[#64748B] tabular-nums whitespace-nowrap">
-                                {idx + 1}
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="text"
-                                  value={row.income_name}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'income_name', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                  placeholder="Income Name"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpand(row._draftId)}
-                                  className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30 dark:hover:bg-indigo-500/25 transition"
-                                >
-                                  {isExpanded ? (
-                                    <ChevronUp className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {row.items_line.length} Line Item{row.items_line.length === 1 ? '' : 's'}
-                                  </span>
-                                </button>
-                              </td>
-                              <td className="px-3 py-2">
-                                <select
-                                  value={row.category}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'category', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                >
-                                  {categories.map((c) => (
-                                    <option key={c.id} value={c.name}>
-                                      {formatLabel(c.name)}
-                                    </option>
-                                  ))}
-                                  {!categories.some((c) => c.name === row.category) && (
-                                    <option value={row.category}>{formatLabel(row.category)}</option>
-                                  )}
-                                </select>
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="text"
-                                  value={row.reference}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'reference', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs font-mono"
-                                  placeholder="Optional Ref"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="date"
-                                  value={row.date}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'date', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="time"
-                                  step="1"
-                                  value={row.time}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'time', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs"
-                                />
-                              </td>
-                              <td className="px-3 py-2">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  disabled={hasLines}
-                                  value={row.total_amount}
-                                  onChange={(e) => updateIncomeField(row._draftId, 'total_amount', e.target.value)}
-                                  className="ledger-input py-1.5 text-xs text-right font-bold text-[#059669] tabular-nums"
-                                />
-                              </td>
-                              <td className="px-3 py-2 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => deleteIncomeRow(row._draftId)}
-                                  className="btn-secondary py-1.5 px-2 text-xs text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2]"
-                                  title="Delete Row"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
 
-                            {isExpanded && (
-                              <tr className="bg-indigo-50/60 dark:bg-indigo-950/30">
-                                <td colSpan={8} className="px-4 py-3.5">
-                                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-[#131B2E] p-3.5 space-y-2.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-semibold text-indigo-800 dark:text-indigo-300">
-                                        Items Line ({row.items_line.length})
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => addIncomeLineItem(row._draftId)}
-                                        className="btn-secondary py-1 px-2 text-[11px]"
-                                      >
-                                        <Plus className="w-3 h-3" />
-                                        <span>Add Line Item</span>
-                                      </button>
-                                    </div>
-                                    {row.items_line.length === 0 ? (
-                                      <p className="text-[11px] text-indigo-700/80 dark:text-indigo-200/75">
-                                        No line items extracted. You can edit Total Amount directly or add line items.
-                                      </p>
-                                    ) : (
-                                      <div className="space-y-2">
-                                        {row.items_line.map((it, lIdx) => (
-                                          <div
-                                            key={lIdx}
-                                            className="grid grid-cols-12 gap-2.5 items-end bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25"
-                                          >
-                                            <div className="col-span-4">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Item Name
-                                              </label>
-                                              <input
-                                                type="text"
-                                                placeholder="Item Name"
-                                                value={it.items_name}
-                                                onChange={(e) =>
-                                                  updateIncomeLineItem(row._draftId, lIdx, 'items_name', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Quantity
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="1"
-                                                step="1"
-                                                placeholder="Qty"
-                                                value={it.quantity}
-                                                onChange={(e) =>
-                                                  updateIncomeLineItem(row._draftId, lIdx, 'quantity', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Unit Price
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="0"
-                                                step="0.01"
-                                                placeholder="Price"
-                                                value={it.original_price}
-                                                onChange={(e) =>
-                                                  updateIncomeLineItem(
-                                                    row._draftId,
-                                                    lIdx,
-                                                    'original_price',
-                                                    e.target.value
-                                                  )
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-2">
-                                              <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Tax
-                                              </label>
-                                              <input
-                                                type="number"
-                                                min="0"
-                                                step="0.01"
-                                                placeholder="Tax"
-                                                value={it.tax}
-                                                onChange={(e) =>
-                                                  updateIncomeLineItem(row._draftId, lIdx, 'tax', e.target.value)
-                                                }
-                                                className="ledger-input py-1 text-xs tabular-nums"
-                                              />
-                                            </div>
-                                            <div className="col-span-1 text-right">
-                                              <span className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Total
-                                              </span>
-                                              <div className="py-1 font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
-                                                {Number(it.total_price || 0).toFixed(2)}
-                                              </div>
-                                            </div>
-                                            <div className="col-span-1 flex justify-end pb-0.5">
-                                              <button
-                                                type="button"
-                                                onClick={() => removeIncomeLineItem(row._draftId, lIdx)}
-                                                className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-red-950/50"
-                                                title="Delete Line Item"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              </button>
-                                            </div>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    )}
+                    {/* 展开详情区：Extra Charge + Tax (%) + Items Line（含 Tax/Extra 开关）+ 图片与结构化 Notes */}
+                    {isExpanded && (
+                      <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-[#131B2E] p-3.5 space-y-3.5">
+                        {/* Extra Charge (% 或固定金额) 与 Tax (%) */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white/90 dark:bg-[#192338] p-3 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200 mb-1">
+                              Extra Charge (Service / Delivery Fee)
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={row.extra_charge_type}
+                                onChange={(e) =>
+                                  updateExpenseField(row._draftId, 'extra_charge_type', e.target.value)
+                                }
+                                className="ledger-input py-1.5 text-xs w-24 shrink-0"
+                              >
+                                <option value="fixed">{row.currency}</option>
+                                <option value="percent">%</option>
+                              </select>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                placeholder="0"
+                                value={row.extra_charge_value}
+                                onChange={(e) =>
+                                  updateExpenseField(row._draftId, 'extra_charge_value', e.target.value)
+                                }
+                                className="ledger-input py-1.5 text-xs tabular-nums flex-1"
+                              />
+                            </div>
+                            <div className="text-[10px] text-[#64748B] mt-1 tabular-nums">
+                              = {formatCurrency(row.extra_charge_amount, row.currency)}
+                            </div>
+                          </div>
 
-                                    {/* 单据图片预览框 + 其他信息大号分组 Notes */}
-                                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-1">
-                                      <div className="lg:col-span-4 bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <label className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                            Document Image
-                                          </label>
-                                          <div className="flex items-center gap-1.5">
-                                            <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
-                                              <span>{row.document_image ? 'Replace' : 'Upload'}</span>
-                                              <input
-                                                type="file"
-                                                accept="image/*"
-                                                className="hidden"
-                                                onChange={async (ev) => {
-                                                  const f = ev.target.files?.[0];
-                                                  if (!f) return;
-                                                  const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
-                                                  if (dataUrl) updateIncomeField(row._draftId, 'document_image', dataUrl);
-                                                  ev.target.value = '';
-                                                }}
-                                              />
-                                            </label>
-                                            {row.document_image && (
-                                              <button
-                                                type="button"
-                                                onClick={() => updateIncomeField(row._draftId, 'document_image', '')}
-                                                className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] hover:bg-[#FEF2F2] dark:border-red-500/30 dark:hover:bg-red-950/40"
-                                              >
-                                                Remove
-                                              </button>
-                                            )}
-                                          </div>
-                                        </div>
-                                        {row.document_image ? (
-                                          <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center overflow-hidden">
-                                            <img
-                                              src={row.document_image}
-                                              alt={row.income_name || 'Income Document'}
-                                              className="max-h-44 w-full object-contain rounded"
-                                            />
-                                          </div>
-                                        ) : (
-                                          <div className="h-32 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
-                                            No image attached
-                                          </div>
-                                        )}
-                                      </div>
-
-                                      <div className="lg:col-span-8 bg-slate-50/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-1.5">
-                                        <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                          Notes (Extra Document Details)
-                                        </label>
-                                        <textarea
-                                          rows={6}
-                                          value={row.notes}
-                                          onChange={(e) => updateIncomeField(row._draftId, 'notes', e.target.value)}
-                                          placeholder="Additional payslip, invoice, or transfer details organized by section..."
-                                          className="ledger-input text-xs min-h-[145px] leading-relaxed whitespace-pre-wrap"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                </td>
-                              </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Mobile View: Income 完整卡片表单，零重叠、零截断 */}
-              <div className="md:hidden space-y-3">
-                {incomeRows.map((row, idx) => {
-                  const isExpanded = Boolean(expandedRowIds[row._draftId]);
-                  const hasLines = row.items_line.filter((it) => it.items_name.trim()).length > 0;
-                  return (
-                    <div
-                      key={row._draftId}
-                      className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
-                        <div className="font-semibold text-[#059669] break-words">
-                          #{idx + 1} · + {formatCurrency(Number(row.total_amount || 0), row.currency)}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200 mb-1">
+                              Tax (%) (Auto-calculates taxable items)
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0"
+                                placeholder="0"
+                                value={row.tax_rate}
+                                onChange={(e) => updateExpenseField(row._draftId, 'tax_rate', e.target.value)}
+                                className="ledger-input py-1.5 pr-7 text-xs tabular-nums"
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#64748B]">
+                                %
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#64748B] mt-1 tabular-nums">
+                              = {formatCurrency(Number(row.total_tax || 0), row.currency)}
+                            </div>
+                          </div>
                         </div>
+
+                        {/* Items Line 明细 */}
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-indigo-800 dark:text-indigo-300">
+                              Items Line ({row.items_line.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => addExpenseLineItem(row._draftId)}
+                              className="btn-secondary py-1 px-2.5 text-[11px]"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add Line Item</span>
+                            </button>
+                          </div>
+
+                          {row.items_line.length === 0 ? (
+                            <p className="text-[11px] text-indigo-700/80 dark:text-indigo-200/75">
+                              No line items extracted. You can edit Subtotal directly or add line items.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {row.items_line.map((it, lIdx) => (
+                                <div
+                                  key={lIdx}
+                                  className="bg-white/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-2"
+                                >
+                                  <div className="flex flex-wrap items-end gap-2">
+                                    <div className="flex-1 min-w-[180px]">
+                                      <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
+                                        Item Name
+                                      </label>
+                                      <input
+                                        type="text"
+                                        placeholder="Item Name"
+                                        value={it.items_name}
+                                        onChange={(e) =>
+                                          updateExpenseLineItem(row._draftId, lIdx, 'items_name', e.target.value)
+                                        }
+                                        className="ledger-input py-1.5 text-xs"
+                                      />
+                                    </div>
+                                    <div className="w-20 min-w-[76px]">
+                                      <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
+                                        Qty
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        value={it.quantity}
+                                        onChange={(e) =>
+                                          updateExpenseLineItem(row._draftId, lIdx, 'quantity', e.target.value)
+                                        }
+                                        className="ledger-input py-1.5 text-xs tabular-nums text-center"
+                                      />
+                                    </div>
+                                    <div className="w-28 min-w-[100px]">
+                                      <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
+                                        Unit Price
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={it.original_price}
+                                        onChange={(e) =>
+                                          updateExpenseLineItem(row._draftId, lIdx, 'original_price', e.target.value)
+                                        }
+                                        className="ledger-input py-1.5 text-xs tabular-nums"
+                                      />
+                                    </div>
+                                    <div className="w-24 min-w-[88px]">
+                                      <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
+                                        Tax {it.apply_tax === false ? '(OFF)' : ''}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        disabled={it.apply_tax === false}
+                                        value={it.apply_tax === false ? '0' : it.tax}
+                                        onChange={(e) =>
+                                          updateExpenseLineItem(row._draftId, lIdx, 'tax', e.target.value)
+                                        }
+                                        className={`ledger-input py-1.5 text-xs tabular-nums ${
+                                          it.apply_tax === false ? 'opacity-50 cursor-not-allowed' : ''
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="w-24 min-w-[88px]">
+                                      <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
+                                        Total Price
+                                      </label>
+                                      <div className="ledger-input py-1.5 text-xs font-bold tabular-nums bg-slate-50 dark:bg-[#0F172A]">
+                                        {Number(it.total_price || 0).toFixed(2)}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeExpenseLineItem(row._draftId, lIdx)}
+                                      className="p-2 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-red-950/50 shrink-0"
+                                      title="Delete Line Item"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {/* 单行 Tax & Extra Charge Toggle 开关 */}
+                                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-dashed border-indigo-100 dark:border-indigo-900/50">
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={it.apply_tax !== false}
+                                      onClick={() => toggleExpenseLineFlag(row._draftId, lIdx, 'apply_tax')}
+                                      className={`inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                                        it.apply_tax !== false
+                                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                          : 'bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      <span>Tax {it.apply_tax !== false ? 'ON' : 'OFF'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={it.apply_extra_charge !== false}
+                                      onClick={() => toggleExpenseLineFlag(row._draftId, lIdx, 'apply_extra_charge')}
+                                      className={`inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                                        it.apply_extra_charge !== false
+                                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
+                                          : 'bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      <span>Extra Charge {it.apply_extra_charge !== false ? 'ON' : 'OFF'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 单据图片预览 + 完整分组 Notes（全宽无裁切） */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-1">
+                          <div className="lg:col-span-4 bg-white/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                                Document Image
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
+                                  <span>{row.document_image ? 'Replace' : 'Upload'}</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={async (ev) => {
+                                      const f = ev.target.files?.[0];
+                                      if (!f) return;
+                                      const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
+                                      if (dataUrl) updateExpenseField(row._draftId, 'document_image', dataUrl);
+                                      ev.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                {row.document_image && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseField(row._draftId, 'document_image', '')}
+                                    className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] hover:bg-[#FEF2F2] dark:border-red-500/30 dark:hover:bg-red-950/40"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {row.document_image ? (
+                              <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center overflow-hidden">
+                                <img
+                                  src={row.document_image}
+                                  alt={row.items_name || 'Receipt Document'}
+                                  className="max-h-48 w-full object-contain rounded"
+                                />
+                              </div>
+                            ) : (
+                              <div className="h-32 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
+                                No image attached
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="lg:col-span-8 bg-white/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-1.5">
+                            <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                              Notes (Extra Document Details)
+                            </label>
+                            <textarea
+                              rows={6}
+                              value={row.notes}
+                              onChange={(e) => updateExpenseField(row._draftId, 'notes', e.target.value)}
+                              placeholder="Additional receipt details organized by section (e.g. [Merchant Info], [Receipt Details], [Payment & Discounts])..."
+                              className="ledger-input text-xs min-h-[155px] leading-relaxed whitespace-pre-wrap break-words"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* Income 预览卡片（已彻底移除 Items Line，全响应零裁切） */
+            <div className="space-y-4">
+              {incomeRows.map((row, idx) => {
+                const isExpanded = Boolean(expandedRowIds[row._draftId]);
+                return (
+                  <div
+                    key={row._draftId}
+                    className="rounded-xl border border-[#E2E8F0] dark:border-[#1E293B] bg-white dark:bg-[#0F172A] p-3.5 sm:p-4 space-y-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#F1F5F9] dark:border-[#1E293B]">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono font-bold text-[#475569] dark:text-[#CBD5E1]">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC] break-words">
+                          {row.income_name || 'Untitled Income'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                          + {formatCurrency(Number(row.total_amount || 0), row.currency)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(row._draftId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30 transition"
+                        >
+                          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          <span>{isExpanded ? 'Hide Image & Notes' : 'Image & Notes'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => deleteIncomeRow(row._draftId)}
-                          className="btn-secondary py-1 px-2 text-xs text-[#DC2626]"
+                          className="btn-secondary py-1 px-2 text-xs text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2]"
+                          title="Delete Document"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
                         </button>
                       </div>
+                    </div>
 
-                      <div className="grid grid-cols-1 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Income Name</label>
-                          <input
-                            type="text"
-                            value={row.income_name}
-                            onChange={(e) => updateIncomeField(row._draftId, 'income_name', e.target.value)}
-                            className="ledger-input py-1.5 text-xs"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Category</label>
-                            <select
-                              value={row.category}
-                              onChange={(e) => updateIncomeField(row._draftId, 'category', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            >
-                              {categories.map((c) => (
-                                <option key={c.id} value={c.name}>
-                                  {formatLabel(c.name)}
-                                </option>
-                              ))}
-                              {!categories.some((c) => c.name === row.category) && (
-                                <option value={row.category}>{formatLabel(row.category)}</option>
-                              )}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Reference</label>
-                            <input
-                              type="text"
-                              value={row.reference}
-                              onChange={(e) => updateIncomeField(row._draftId, 'reference', e.target.value)}
-                              className="ledger-input py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Date</label>
-                            <input
-                              type="date"
-                              value={row.date}
-                              onChange={(e) => updateIncomeField(row._draftId, 'date', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Time</label>
-                            <input
-                              type="time"
-                              step="1"
-                              value={row.time}
-                              onChange={(e) => updateIncomeField(row._draftId, 'time', e.target.value)}
-                              className="ledger-input py-1.5 text-xs"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Total Amount</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            disabled={hasLines}
-                            value={row.total_amount}
-                            onChange={(e) => updateIncomeField(row._draftId, 'total_amount', e.target.value)}
-                            className="ledger-input py-1.5 text-xs font-bold text-[#059669] tabular-nums"
-                          />
-                        </div>
-                        <div className="flex items-center justify-end">
-                          <button
-                            type="button"
-                            onClick={() => toggleExpand(row._draftId)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30"
-                          >
-                            {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                            <span>Items Line ({row.items_line.length})</span>
-                          </button>
-                        </div>
-
-                        {isExpanded && (
-                          <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-[#131B2E] border border-indigo-200/80 dark:border-indigo-500/30 space-y-2.5">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-indigo-800 dark:text-indigo-300">Items Line</span>
-                              <button
-                                type="button"
-                                onClick={() => addIncomeLineItem(row._draftId)}
-                                className="btn-secondary py-1 px-2 text-[11px]"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>Add</span>
-                              </button>
-                            </div>
-                            {row.items_line.map((it, lIdx) => (
-                              <div
-                                key={lIdx}
-                                className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-2"
-                              >
-                                <div className="flex items-end gap-2">
-                                  <div className="flex-1 min-w-0">
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Item Name
-                                    </label>
-                                    <input
-                                      type="text"
-                                      placeholder="Item Name"
-                                      value={it.items_name}
-                                      onChange={(e) =>
-                                        updateIncomeLineItem(row._draftId, lIdx, 'items_name', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs"
-                                    />
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeIncomeLineItem(row._draftId, lIdx)}
-                                    className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-red-950/50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1.5">
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Quantity
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      placeholder="Qty"
-                                      value={it.quantity}
-                                      onChange={(e) =>
-                                        updateIncomeLineItem(row._draftId, lIdx, 'quantity', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Unit Price
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      placeholder="Price"
-                                      value={it.original_price}
-                                      onChange={(e) =>
-                                        updateIncomeLineItem(row._draftId, lIdx, 'original_price', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Tax
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      placeholder="Tax"
-                                      value={it.tax}
-                                      onChange={(e) =>
-                                        updateIncomeLineItem(row._draftId, lIdx, 'tax', e.target.value)
-                                      }
-                                      className="ledger-input py-1 text-xs tabular-nums"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-
-                            {/* Mobile: Document Image + Large Sectioned Notes */}
-                            <div className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                  Document Image
-                                </label>
-                                <div className="flex items-center gap-1.5">
-                                  <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
-                                    <span>{row.document_image ? 'Replace' : 'Upload'}</span>
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      className="hidden"
-                                      onChange={async (ev) => {
-                                        const f = ev.target.files?.[0];
-                                        if (!f) return;
-                                        const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
-                                        if (dataUrl) updateIncomeField(row._draftId, 'document_image', dataUrl);
-                                        ev.target.value = '';
-                                      }}
-                                    />
-                                  </label>
-                                  {row.document_image && (
-                                    <button
-                                      type="button"
-                                      onClick={() => updateIncomeField(row._draftId, 'document_image', '')}
-                                      className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] dark:border-red-500/30"
-                                    >
-                                      Remove
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                              {row.document_image ? (
-                                <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5">
-                                  <img
-                                    src={row.document_image}
-                                    alt={row.income_name || 'Income Document'}
-                                    className="max-h-48 w-full object-contain rounded"
-                                  />
-                                </div>
-                              ) : (
-                                <div className="h-24 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
-                                  No image attached
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="p-2.5 rounded-lg bg-slate-50/95 dark:bg-[#192338] border border-indigo-200/70 dark:border-indigo-400/25 space-y-1">
-                              <label className="block text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                Notes (Extra Document Details)
-                              </label>
-                              <textarea
-                                rows={6}
-                                value={row.notes}
-                                onChange={(e) => updateIncomeField(row._draftId, 'notes', e.target.value)}
-                                placeholder="Additional payslip, invoice, or transfer details organized by section..."
-                                className="ledger-input text-xs min-h-[140px] leading-relaxed whitespace-pre-wrap"
-                              />
-                            </div>
-                          </div>
-                        )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2 lg:col-span-1">
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Income Name (Payer / Employer)</label>
+                        <input
+                          type="text"
+                          value={row.income_name}
+                          onChange={(e) => updateIncomeField(row._draftId, 'income_name', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                          placeholder="Full payer or employer name"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Category</label>
+                        <select
+                          value={row.category}
+                          onChange={(e) => updateIncomeField(row._draftId, 'category', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {formatLabel(c.name)}
+                            </option>
+                          ))}
+                          {!categories.some((c) => c.name === row.category) && (
+                            <option value={row.category}>{formatLabel(row.category)}</option>
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Reference</label>
+                        <input
+                          type="text"
+                          value={row.reference}
+                          onChange={(e) => updateIncomeField(row._draftId, 'reference', e.target.value)}
+                          className="ledger-input py-1.5 text-xs font-mono"
+                          placeholder="Optional Ref"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Date</label>
+                        <input
+                          type="date"
+                          value={row.date}
+                          onChange={(e) => updateIncomeField(row._draftId, 'date', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Time (Optional)</label>
+                        <input
+                          type="time"
+                          step="1"
+                          value={row.time}
+                          onChange={(e) => updateIncomeField(row._draftId, 'time', e.target.value)}
+                          className="ledger-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#64748B] mb-1">Total Amount ({row.currency})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={row.total_amount}
+                          onChange={(e) => updateIncomeField(row._draftId, 'total_amount', e.target.value)}
+                          className="ledger-input py-1.5 text-xs font-bold text-[#059669] tabular-nums"
+                        />
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </>
+
+                    {isExpanded && (
+                      <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-[#131B2E] p-3.5">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                          <div className="lg:col-span-4 bg-white/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                                Document Image
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <label className="cursor-pointer px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30">
+                                  <span>{row.document_image ? 'Replace' : 'Upload'}</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={async (ev) => {
+                                      const f = ev.target.files?.[0];
+                                      if (!f) return;
+                                      const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
+                                      if (dataUrl) updateIncomeField(row._draftId, 'document_image', dataUrl);
+                                      ev.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                {row.document_image && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateIncomeField(row._draftId, 'document_image', '')}
+                                    className="px-2 py-0.5 rounded text-[10px] font-semibold text-[#DC2626] border border-[#FECACA] hover:bg-[#FEF2F2] dark:border-red-500/30 dark:hover:bg-red-950/40"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {row.document_image ? (
+                              <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center overflow-hidden">
+                                <img
+                                  src={row.document_image}
+                                  alt={row.income_name || 'Income Document'}
+                                  className="max-h-48 w-full object-contain rounded"
+                                />
+                              </div>
+                            ) : (
+                              <div className="h-32 rounded-lg border border-dashed border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-[11px] text-indigo-700/70 dark:text-indigo-200/60">
+                                No image attached
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="lg:col-span-8 bg-white/95 dark:bg-[#192338] p-2.5 rounded-lg border border-indigo-200/70 dark:border-indigo-400/25 space-y-1.5">
+                            <label className="block text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                              Notes (Extra Document Details &amp; Breakdown)
+                            </label>
+                            <textarea
+                              rows={6}
+                              value={row.notes}
+                              onChange={(e) => updateIncomeField(row._draftId, 'notes', e.target.value)}
+                              placeholder="Additional payslip, invoice, or transfer details organized by section..."
+                              className="ledger-input text-xs min-h-[155px] leading-relaxed whitespace-pre-wrap break-words"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -2009,7 +1307,7 @@ export function AiDocumentScanModal({
         <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-1">
           <div className="text-xs text-[#64748B] font-medium">
             {rowsCount > 0 ? (
-              <span className="inline-flex items-center gap-1.5 text-[#0F172A] font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-[#0F172A] dark:text-[#F8FAFC] font-semibold">
                 <CheckCircle2 className="w-4 h-4 text-[#059669]" />
                 <span>
                   {rowsCount} Record{rowsCount > 1 ? 's' : ''} Ready To Submit

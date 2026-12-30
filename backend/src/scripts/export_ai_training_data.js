@@ -13,9 +13,9 @@ const { redactPiiForTraining } = require('../chat/db/chat.db');
 // 静态精选新功能高质量多语种样本（覆盖税率%/服务费%、自定义分账、Budget/Recurring 写入、AI Document Scan 与跨语种记账）
 const CURATED_NEW_FEATURE_SAMPLES = [
   {
-    category: 'expense_tax_service_charge',
+    category: 'expense_tax_extra_charge',
     language: 'zh',
-    redacted_prompt: '帮我记一笔今天晚餐 120 块，加 10% service charge 和 6% SST，刷卡付的',
+    redacted_prompt: '帮我记一笔今天晚餐 120 块，加 10% extra charge 和 6% SST，刷卡付的',
     redacted_reply: JSON.stringify([
       {
         name: 'expense_add',
@@ -26,8 +26,9 @@ const CURATED_NEW_FEATURE_SAMPLES = [
               category: 'dining',
               payment_method: 'card',
               original_total_price: 120,
-              service_charge_rate: 10,
-              service_charge: 12,
+              extra_charge_type: 'percent',
+              extra_charge_value: 10,
+              extra_charge_amount: 12,
               tax_rate: 6,
               total_tax: 7.2,
               total_price: 139.2,
@@ -145,7 +146,7 @@ async function buildAnonymizedLedgerSamples() {
   try {
     const { rows: expRows } = await pool.query(`
       SELECT item_name, category, payment_method, currency,
-             original_total_price, total_tax, service_charge, other_charges, total_price
+             original_total_price, total_tax, extra_charge_type, extra_charge_value, extra_charge_amount, total_price
       FROM expense_record
       WHERE item_name <> '' AND total_price > 0
       ORDER BY created_at DESC
@@ -159,17 +160,17 @@ async function buildAnonymizedLedgerSamples() {
       const cur = String(r.currency || 'MYR').toUpperCase();
       const orig = Number(r.original_total_price || 0);
       const tax = Number(r.total_tax || 0);
-      const sc = Number(r.service_charge || 0);
+      const extraAmt = Number(r.extra_charge_amount || 0);
       const total = Number(r.total_price || 0);
       const pm = String(r.payment_method || 'cash');
       const cat = String(r.category || 'other');
       const taxPart = tax > 0 ? `，税费 ${cur} ${tax.toFixed(2)}` : '';
-      const scPart = sc > 0 ? `，服务费 ${cur} ${sc.toFixed(2)}` : '';
+      const extraPart = extraAmt > 0 ? `，额外费用 ${cur} ${extraAmt.toFixed(2)}` : '';
       generated.push({
         id: `db_exp_${generated.length + 1}`,
         category: `db_ledger_expense_${cat}`,
         language: /[\u4e00-\u9fff]/.test(cleanName) ? 'zh' : 'en',
-        redacted_prompt: `帮我记录一笔支出：${cleanName}，金额 ${cur} ${orig.toFixed(2)}${scPart}${taxPart}，使用 ${pm} 支付`,
+        redacted_prompt: `帮我记录一笔支出：${cleanName}，金额 ${cur} ${orig.toFixed(2)}${extraPart}${taxPart}，使用 ${pm} 支付`,
         redacted_reply: JSON.stringify([
           {
             name: 'expense_add',
@@ -181,7 +182,9 @@ async function buildAnonymizedLedgerSamples() {
                   payment_method: pm,
                   currency: cur,
                   original_total_price: orig,
-                  service_charge: sc,
+                  extra_charge_type: r.extra_charge_type || 'fixed',
+                  extra_charge_value: Number(r.extra_charge_value || 0),
+                  extra_charge_amount: extraAmt,
                   total_tax: tax,
                   total_price: total,
                 },
