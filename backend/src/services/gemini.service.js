@@ -18,7 +18,7 @@ function getCurrentBillingMonth() {
 // 2. 获取当前有效的 AI 引擎信息（供前端展示）
 function getActiveAiProviderInfo() {
   if ((process.env.GEMINI_API_KEY || '').trim()) {
-    return { provider: 'google_gemini', model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' };
+    return { provider: 'google_gemini', model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite' };
   }
   if ((process.env.GROQ_API_KEY || '').trim()) {
     return { provider: 'groq', model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile' };
@@ -154,8 +154,8 @@ async function callGemini({ contents, systemInstruction }) {
   if (!apiKey) return null;
 
   const ai = new GoogleGenAI({ apiKey });
-  const preferredModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const modelsToTry = [...new Set([preferredModel, 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+  const preferredModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const modelsToTry = [...new Set([preferredModel, 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'])];
 
   let lastError = null;
   for (const model of modelsToTry) {
@@ -438,7 +438,40 @@ Return exact JSON shape:
 }
 
 // 12. AI 财务助手对话
+function detectUserReplyLanguage(text = '') {
+  const raw = String(text || '').trim();
+  if (/[\u4e00-\u9fff]/.test(raw)) return 'zh';
+  if (/\b(saya|anda|berapa|belanja|pendapatan|gaji|akaun|bil|kawan|tolong|terima kasih|hari ini|bulan ini)\b/i.test(raw)) {
+    return 'ms';
+  }
+  return 'en';
+}
+
+function loadFineTuningSystemContext() {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const kbPath = path.resolve(__dirname, '../../../ai-fine-tuning/dataset/system_knowledge.json');
+    if (fs.existsSync(kbPath)) {
+      const kb = JSON.parse(fs.readFileSync(kbPath, 'utf8'));
+      const mods = (kb.modules || []).map((m) => `- ${m.title}: ${m.answer_en}`).join('\n');
+      return mods ? `\n\nTracker System Knowledge:\n${mods}` : '';
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 async function chatFinancialAssistant(userQuestion, summaryPayload, history = []) {
+  const lang = detectUserReplyLanguage(userQuestion);
+  const langRule =
+    lang === 'zh'
+      ? 'CRITICAL: Reply ONLY in warm, natural Simplified Chinese (简体中文) because the user asked in Chinese.'
+      : lang === 'ms'
+      ? 'CRITICAL: Reply ONLY in natural Bahasa Melayu because the user asked in Bahasa Melayu.'
+      : 'CRITICAL: Reply ONLY in warm, natural English because the user asked in English.';
+
   const contextHistory = (Array.isArray(history) ? history.slice(-8) : [])
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
     .join('\n');
@@ -447,11 +480,12 @@ async function chatFinancialAssistant(userQuestion, summaryPayload, history = []
     summaryPayload,
     null,
     2
-  )}\n\nRecent Conversation:\n${contextHistory}\n\nUser Question: ${userQuestion}\n\nReturn ONLY JSON: { "reply": "clear, concise, helpful answer in plain text referencing their exact numbers" }`;
+  )}\n\nRecent Conversation:\n${contextHistory}\n\nUser Question: ${userQuestion}\n\n${langRule}\nReturn ONLY JSON: { "reply": "clear, concise, warm answer as Aria (小追) referencing their exact numbers in the required language" }`;
 
+  const kbContext = loadFineTuningSystemContext();
   const aiResult = await runMultiProviderJson({
     prompt,
-    systemInstruction: 'You are an intelligent, concise financial assistant inside Tracker System App. Return valid JSON only.',
+    systemInstruction: `You are 小追 (Aria), the warm, empathetic financial assistant inside Tracker System App. Follow strict security redlines (never expose passwords, secrets, full card numbers, or CVV), stay strictly within Tracker System personal finance topics, and ALWAYS reply in the exact same language as the user's current question. ${langRule}${kbContext} Return valid JSON only.`,
   });
 
   if (aiResult && aiResult.reply) {
@@ -463,6 +497,28 @@ async function chatFinancialAssistant(userQuestion, summaryPayload, history = []
   const net = inc - exp;
   const rate = inc > 0 ? ((net / inc) * 100).toFixed(1) : '0.0';
   const topCat = summaryPayload.topExpenseCategories?.[0]?.category || 'general spending';
+  const cur = summaryPayload.currency || 'MYR';
+
+  if (lang === 'zh') {
+    return {
+      reply: `根据你目前的实时账本数据，总收入为 ${cur} ${inc.toFixed(2)}，总支出为 ${cur} ${exp.toFixed(
+        2
+      )}，净现金流为 ${cur} ${net.toFixed(2)}（储蓄率 ${rate}%）。当前主要支出分类是 ${topCat}，另外还有 ${
+        summaryPayload.pendingSplitsCount || 0
+      } 笔未结清的好友分账（${cur} ${Number(summaryPayload.pendingSplitsAmount || 0).toFixed(2)}）。`,
+    };
+  }
+  if (lang === 'ms') {
+    return {
+      reply: `Berdasarkan rekod langsung anda, jumlah pendapatan ialah ${cur} ${inc.toFixed(
+        2
+      )} dan perbelanjaan ialah ${cur} ${exp.toFixed(2)}, dengan aliran tunai bersih ${cur} ${net.toFixed(
+        2
+      )} (kadar simpanan ${rate}%). Kategori perbelanjaan tertinggi ialah ${topCat}, dan terdapat ${
+        summaryPayload.pendingSplitsCount || 0
+      } bil rakan belum dibayar (${cur} ${Number(summaryPayload.pendingSplitsAmount || 0).toFixed(2)}).`,
+    };
+  }
 
   return {
     reply: `Based on your live database records (${summaryPayload.currency || 'MYR'} ${inc.toFixed(

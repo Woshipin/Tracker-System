@@ -61,7 +61,7 @@ export function FilterBar({
   rightSlot,
 }: FilterBarProps) {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear, currentYear - 1, currentYear - 2, currentYear - 3];
+  const years = Array.from({ length: 11 }, (_, i) => currentYear + i);
 
   const actionButtons = bottomLeftSlot || rightSlot;
 
@@ -82,52 +82,64 @@ export function FilterBar({
           </div>
         )}
 
-        {onYearChange && (
-          <select
-            value={year || ''}
-            onChange={(e) => onYearChange(e.target.value)}
-            className="ledger-input w-full sm:w-auto min-w-[115px] py-2 text-xs"
-          >
-            <option value="">All Years</option>
-            {years.map((y) => (
-              <option key={y} value={String(y)}>
-                {y}
-              </option>
-            ))}
-          </select>
-        )}
+        {(onYearChange || onMonthChange) && (
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {onYearChange && (
+              <select
+                value={year || ''}
+                onChange={(e) => onYearChange(e.target.value)}
+                className="ledger-input w-full sm:w-auto min-w-[115px] py-2 text-xs"
+              >
+                <option value="">All Years</option>
+                {years.map((y) => (
+                  <option key={y} value={String(y)}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            )}
 
-        {onMonthChange && (
-          <input
-            type="month"
-            value={month || ''}
-            onChange={(e) => onMonthChange(e.target.value)}
-            title="Filter By Month"
-            className="ledger-input w-full sm:w-auto min-w-[145px] py-2 text-xs"
-          />
-        )}
-
-        {onStartDateChange && (
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
-            <span className="text-[11px] font-semibold text-[#64748B] whitespace-nowrap">From</span>
-            <input
-              type="date"
-              value={startDate || ''}
-              onChange={(e) => onStartDateChange(e.target.value)}
-              className="ledger-input flex-1 sm:w-auto py-2 text-xs"
-            />
+            {onMonthChange && (
+              <input
+                type="month"
+                value={month || ''}
+                onChange={(e) => onMonthChange(e.target.value)}
+                title="Filter By Month"
+                className="ledger-input w-full sm:w-auto min-w-[145px] py-2 text-xs"
+              />
+            )}
           </div>
         )}
 
-        {onEndDateChange && (
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
-            <span className="text-[11px] font-semibold text-[#64748B] whitespace-nowrap">To</span>
-            <input
-              type="date"
-              value={endDate || ''}
-              onChange={(e) => onEndDateChange(e.target.value)}
-              className="ledger-input flex-1 sm:w-auto py-2 text-xs"
-            />
+        {(onYearChange || onMonthChange) && (onStartDateChange || onEndDateChange) && (
+          <div className="hidden sm:block h-6 w-px bg-[#E2E8F0] dark:bg-[#334155] mx-1" aria-hidden="true" />
+        )}
+
+        {(onStartDateChange || onEndDateChange) && (
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {onStartDateChange && (
+              <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                <span className="text-[11px] font-semibold text-[#64748B] whitespace-nowrap">From</span>
+                <input
+                  type="date"
+                  value={startDate || ''}
+                  onChange={(e) => onStartDateChange(e.target.value)}
+                  className="ledger-input flex-1 sm:w-auto py-2 text-xs"
+                />
+              </div>
+            )}
+
+            {onEndDateChange && (
+              <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                <span className="text-[11px] font-semibold text-[#64748B] whitespace-nowrap">To</span>
+                <input
+                  type="date"
+                  value={endDate || ''}
+                  onChange={(e) => onEndDateChange(e.target.value)}
+                  className="ledger-input flex-1 sm:w-auto py-2 text-xs"
+                />
+              </div>
+            )}
           </div>
         )}
 

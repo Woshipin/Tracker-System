@@ -3,6 +3,11 @@
  */
 
 const AI_BASE_URL = (process.env.AI_FINE_TUNING_URL || 'http://127.0.0.1:8001').replace(/\/$/, '');
+const isLocalAiUrl = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(AI_BASE_URL);
+const AI_FALLBACK_URL = (
+  process.env.AI_FINE_TUNING_FALLBACK_URL ||
+  (!process.env.K_SERVICE && isLocalAiUrl ? 'https://tracker-system-ai-679746184691.us-central1.run.app' : '')
+).replace(/\/$/, '');
 
 // 1. 构建调用 Python AI 微服务的标准请求头（若配置了 AI_INTERNAL_SECRET 则自动附带校验头）
 function getPythonAiHeaders() {
@@ -14,24 +19,36 @@ function getPythonAiHeaders() {
   return headers;
 }
 
-// 2. 通用 POST 请求封装（带超时保护）
+// 2. 通用 POST 请求封装（优先 Local AI，Local 不可用时自动回退到 Cloud Run AI）
 async function postToPythonAi(path, payload, timeoutMs = 20000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${AI_BASE_URL}${path}`, {
-      method: 'POST',
-      headers: getPythonAiHeaders(),
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Python AI service responded with HTTP ${res.status}`);
+  const targets = AI_FALLBACK_URL && AI_FALLBACK_URL !== AI_BASE_URL ? [AI_BASE_URL, AI_FALLBACK_URL] : [AI_BASE_URL];
+  let lastError = null;
+  for (const baseUrl of targets) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: getPythonAiHeaders(),
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Python AI service responded with HTTP ${res.status}`);
+      }
+      return await res.json();
+    } catch (err) {
+      lastError = err;
+      if (baseUrl === AI_BASE_URL && targets.length > 1) {
+        console.warn(`[AI] Local AI (${AI_BASE_URL}) unavailable (${err.message}); falling back to ${AI_FALLBACK_URL}`);
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastError || new Error('Python AI service unavailable');
 }
 
 // 3. 获取每次打开 Chatbot 的温暖自我介绍问候语（支持 en / zh / ms）
@@ -78,19 +95,22 @@ async function analyzeDashboardViaPython({ summary = {}, userContext = {} }) {
   });
 }
 
-// 7. 检查 Python AI 微服务健康状态
+// 7. 检查 Python AI 微服务健康状态（优先 Local，不可用时检测 Cloud Run AI）
 async function checkPythonAiHealth() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  try {
-    const res = await fetch(`${AI_BASE_URL}/health`, { signal: controller.signal });
-    if (!res.ok) return { ok: false };
-    return { ok: true, ...(await res.json()) };
-  } catch {
-    return { ok: false };
-  } finally {
-    clearTimeout(timer);
+  const targets = AI_FALLBACK_URL && AI_FALLBACK_URL !== AI_BASE_URL ? [AI_BASE_URL, AI_FALLBACK_URL] : [AI_BASE_URL];
+  for (const baseUrl of targets) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`${baseUrl}/health`, { signal: controller.signal });
+      if (res.ok) return { ok: true, url: baseUrl, ...(await res.json()) };
+    } catch {
+      // try fallback
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return { ok: false };
 }
 
 module.exports = {

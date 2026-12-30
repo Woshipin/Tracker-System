@@ -46,7 +46,7 @@ interface SplitRecord {
   split_divisor?: number;
   payment_method: string;
   status: 'paid' | 'unpaid';
-  split_mode: 'full' | 'items';
+  split_mode: 'full' | 'items' | 'custom';
   items_line: SplitLineItem[];
   currency: string;
   payment_note: string;
@@ -94,7 +94,8 @@ export default function SplitsPage() {
   const [selectedFriends, setSelectedFriends] = useState<FriendOptionItem[]>([]);
   const [includeOwnerInSplit, setIncludeOwnerInSplit] = useState(false);
   const [selectedExpId, setSelectedExpId] = useState('');
-  const [splitMode, setSplitMode] = useState<'full' | 'items'>('full');
+  const [splitMode, setSplitMode] = useState<'full' | 'items' | 'custom'>('full');
+  const [customAmounts, setCustomAmounts] = useState<Record<string, string>>({});
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>({});
   const [addPayMethod, setAddPayMethod] = useState('duitnow');
   const [addStatus, setAddStatus] = useState<'unpaid' | 'paid'>('unpaid');
@@ -199,6 +200,7 @@ export default function SplitsPage() {
     setSelectedFriends([]);
     setIncludeOwnerInSplit(false);
     setSplitMode('full');
+    setCustomAmounts({});
     setCheckedItemIds({});
     setAddPayMethod('duitnow');
     setAddStatus('unpaid');
@@ -217,7 +219,7 @@ export default function SplitsPage() {
 
   const addUnsplitTotal = (() => {
     if (!pickedExpense) return 0;
-    if (splitMode === 'full') return Number(pickedExpense.total_price || 0);
+    if (splitMode === 'full' || splitMode === 'custom') return Number(pickedExpense.total_price || 0);
     return Number(
       (pickedExpense.items_line || [])
         .filter((it: any) => checkedItemIds[it.id])
@@ -225,8 +227,14 @@ export default function SplitsPage() {
         .toFixed(2)
     );
   })();
-  const addSplitDivisor = Math.max(1, selectedFriends.length + (includeOwnerInSplit ? 1 : 0));
+  const addSplitDivisor = splitMode === 'custom' ? 1 : Math.max(1, selectedFriends.length + (includeOwnerInSplit ? 1 : 0));
   const addPerFriendTotal = Number((addUnsplitTotal / addSplitDivisor).toFixed(2));
+  const customAssignedTotal = Number(
+    selectedFriends
+      .reduce((s, f) => s + Math.max(0, Number(customAmounts[f.id] || 0)), 0)
+      .toFixed(2)
+  );
+  const customOwnerRemaining = Number(Math.max(0, addUnsplitTotal - customAssignedTotal).toFixed(2));
 
   const handleCreateSplit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -240,6 +248,14 @@ export default function SplitsPage() {
     if (splitMode === 'items' && pickedIds.length === 0) {
       nextErr.items = 'Please Select At Least One Line Item Or Choose Full Expense.';
     }
+    if (splitMode === 'custom' && selectedFriends.length > 0) {
+      const hasInvalid = selectedFriends.some((f) => !(Number(customAmounts[f.id]) > 0));
+      if (hasInvalid) {
+        nextErr.custom = 'Please Enter A Positive Amount (> 0) For Every Selected Friend.';
+      } else if (pickedExpense && customAssignedTotal > Number(pickedExpense.total_price || 0) + 0.01) {
+        nextErr.custom = `Total Custom Split (${formatCurrency(customAssignedTotal, pickedExpense.currency)}) Exceeds Bill Total (${formatCurrency(pickedExpense.total_price, pickedExpense.currency)}).`;
+      }
+    }
     setAddErrors(nextErr);
     if (Object.keys(nextErr).length > 0) return;
 
@@ -248,6 +264,7 @@ export default function SplitsPage() {
       return {
         friend_user_id: kind === 'user' ? id : null,
         friend_record_id: kind === 'record' ? id : null,
+        ...(splitMode === 'custom' ? { amount: Number(Number(customAmounts[f.id] || 0).toFixed(2)) } : {}),
       };
     });
 
@@ -843,15 +860,31 @@ export default function SplitsPage() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => setSplitMode('full')}
+                  onClick={() => {
+                    setSplitMode('full');
+                    setAddErrors((p) => ({ ...p, custom: '', items: '' }));
+                  }}
                   className={splitMode === 'full' ? 'btn-primary py-1.5 text-xs' : 'btn-secondary py-1.5 text-xs'}
                 >
                   Full Expense ({formatCurrency(pickedExpense.total_price, pickedExpense.currency)})
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setSplitMode('custom');
+                    setAddErrors((p) => ({ ...p, custom: '', items: '' }));
+                  }}
+                  className={splitMode === 'custom' ? 'btn-primary py-1.5 text-xs' : 'btn-secondary py-1.5 text-xs'}
+                >
+                  Custom Amounts
+                </button>
+                <button
+                  type="button"
                   disabled={!pickedExpense.items_line?.length}
-                  onClick={() => setSplitMode('items')}
+                  onClick={() => {
+                    setSplitMode('items');
+                    setAddErrors((p) => ({ ...p, custom: '', items: '' }));
+                  }}
                   className={splitMode === 'items' ? 'btn-primary py-1.5 text-xs' : 'btn-secondary py-1.5 text-xs'}
                 >
                   Select Items Line ({pickedExpense.items_line?.length || 0})
@@ -906,15 +939,43 @@ export default function SplitsPage() {
             />
             {addErrors.friend && <span className="field-error-text">{addErrors.friend}</span>}
 
-            <label className="mt-2 inline-flex items-center gap-2 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeOwnerInSplit}
-                onChange={(e) => setIncludeOwnerInSplit(e.target.checked)}
-                className="w-3.5 h-3.5 accent-[#111827] rounded"
-              />
-              <span>Include me in equal split (÷ {addSplitDivisor})</span>
-            </label>
+            {splitMode !== 'custom' ? (
+              <label className="mt-2 inline-flex items-center gap-2 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeOwnerInSplit}
+                  onChange={(e) => setIncludeOwnerInSplit(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#111827] rounded"
+                />
+                <span>Include me in equal split (÷ {addSplitDivisor})</span>
+              </label>
+            ) : selectedFriends.length > 0 ? (
+              <div className="mt-2.5 space-y-2 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B]">
+                <div className="text-[11px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
+                  Enter Exact Share For Each Friend ({pickedExpense?.currency || 'MYR'})
+                </div>
+                {selectedFriends.map((f) => (
+                  <div key={f.id} className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC] truncate">
+                      {f.label.split(' · ')[0]}
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="0.00"
+                      value={customAmounts[f.id] ?? ''}
+                      onChange={(e) => {
+                        setCustomAmounts((p) => ({ ...p, [f.id]: e.target.value }));
+                        setAddErrors((p) => ({ ...p, custom: '' }));
+                      }}
+                      className={`ledger-input w-32 py-1 text-right tabular-nums ${addErrors.custom ? 'ledger-input-error' : ''}`}
+                    />
+                  </div>
+                ))}
+                {addErrors.custom && <span className="field-error-text block">{addErrors.custom}</span>}
+              </div>
+            ) : null}
 
             {pickedExpense && (
               <div className="mt-2.5 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-1 text-xs">
@@ -924,13 +985,30 @@ export default function SplitsPage() {
                     {formatCurrency(addUnsplitTotal, pickedExpense.currency)}
                   </span>
                 </div>
-                {addSplitDivisor > 1 && (
-                  <div className="flex justify-between font-bold text-[#059669] dark:text-[#34D399]">
-                    <span>Equal Split (÷ {addSplitDivisor}) Per Friend</span>
-                    <span className="tabular-nums">
-                      {formatCurrency(addPerFriendTotal, pickedExpense.currency)}
-                    </span>
-                  </div>
+                {splitMode === 'custom' ? (
+                  <>
+                    <div className="flex justify-between font-bold text-[#059669] dark:text-[#34D399]">
+                      <span>Friends Total ({selectedFriends.length})</span>
+                      <span className="tabular-nums">
+                        {formatCurrency(customAssignedTotal, pickedExpense.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#475569] dark:text-[#94A3B8]">
+                      <span>Your Share (Remaining)</span>
+                      <span className="tabular-nums font-semibold">
+                        {formatCurrency(customOwnerRemaining, pickedExpense.currency)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  addSplitDivisor > 1 && (
+                    <div className="flex justify-between font-bold text-[#059669] dark:text-[#34D399]">
+                      <span>Equal Split (÷ {addSplitDivisor}) Per Friend</span>
+                      <span className="tabular-nums">
+                        {formatCurrency(addPerFriendTotal, pickedExpense.currency)}
+                      </span>
+                    </div>
+                  )
                 )}
               </div>
             )}

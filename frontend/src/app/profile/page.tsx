@@ -11,6 +11,7 @@ import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { PasswordInput } from '@/components/PasswordInput';
+import { PhoneInput, splitPhoneValue, validateGlobalPhone } from '@/components/PhoneInput';
 
 export default function ProfilePage() {
   const { user, canAccessPage, aiQuota, activeSubscription, setSessionFromPayload, refreshUser } = useAuth();
@@ -23,7 +24,8 @@ export default function ProfilePage() {
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phoneCode, setPhoneCode] = useState('+60');
+  const [phoneLocal, setPhoneLocal] = useState('');
   const [duitnowId, setDuitnowId] = useState('');
   const [currency, setCurrency] = useState('MYR');
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
@@ -40,7 +42,9 @@ export default function ProfilePage() {
       setFullName(user.fullName);
       setUsername(user.username);
       setEmail(user.email);
-      setPhone(user.phone || '');
+      const parsed = splitPhoneValue(user.phone || '');
+      setPhoneCode(parsed.code);
+      setPhoneLocal(parsed.local);
       setDuitnowId(user.duitnowId || '');
       setCurrency(user.currency || 'MYR');
     }
@@ -64,7 +68,9 @@ export default function ProfilePage() {
       setFullName(user.fullName);
       setUsername(user.username);
       setEmail(user.email);
-      setPhone(user.phone || '');
+      const parsed = splitPhoneValue(user.phone || '');
+      setPhoneCode(parsed.code);
+      setPhoneLocal(parsed.local);
       setDuitnowId(user.duitnowId || '');
       setCurrency(user.currency || 'MYR');
     }
@@ -83,9 +89,12 @@ export default function ProfilePage() {
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       next.email = 'Please Enter A Valid Email.';
     }
+    const phoneErr = validateGlobalPhone(phoneCode, phoneLocal);
+    if (phoneErr) next.phone = phoneErr;
     setProfileErrors(next);
     if (Object.keys(next).length > 0) return;
 
+    const combinedPhone = phoneLocal.trim() ? `${phoneCode} ${phoneLocal.trim()}` : '';
     setSavingProfile(true);
     try {
       const res = await withMinDelay(
@@ -95,7 +104,7 @@ export default function ProfilePage() {
             fullName: fullName.trim(),
             username: username.trim(),
             email: email.trim(),
-            phone: phone.trim(),
+            phone: combinedPhone,
             duitnowId: duitnowId.trim(),
             currency,
           },
@@ -314,13 +323,19 @@ export default function ProfilePage() {
 
               <div>
                 <label className="block text-xs font-semibold text-[#334155] mb-1.5">Phone Number</label>
-                <input
-                  type="text"
+                <PhoneInput
+                  code={phoneCode}
+                  local={phoneLocal}
                   disabled={!editingProfile}
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+60 12-000 0000"
-                  className={`ledger-input ${!editingProfile ? 'bg-[#F8FAFC] text-[#475569]' : ''}`}
+                  onCodeChange={(code) => {
+                    setPhoneCode(code);
+                    if (profileErrors.phone) setProfileErrors((p) => ({ ...p, phone: '' }));
+                  }}
+                  onLocalChange={(local) => {
+                    setPhoneLocal(local);
+                    if (profileErrors.phone) setProfileErrors((p) => ({ ...p, phone: '' }));
+                  }}
+                  error={profileErrors.phone}
                 />
               </div>
 

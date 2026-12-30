@@ -35,9 +35,9 @@ export default function LoginPage() {
   const { user, loading: authLoading, setSessionFromPayload } = useAuth();
   const { showSuccess, showError } = useAlert();
 
-  // 1. 登录表单状态（默认直接填入 Super Admin pin1@gmail.com 与密码；若勾选 Remember Me 则优先回填记住的邮箱）
-  const [identifier, setIdentifier] = useState('pin1@gmail.com');
-  const [password, setPassword] = useState('Pin@776253');
+  // 1. 登录表单状态（默认留空；仅当此前勾选 Remember Me 时回填记住的邮箱，绝不预填密码）
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
   const [errors, setErrors] = useState<{ identifier?: string; password?: string }>({});
   const [submitting, setSubmitting] = useState(false);

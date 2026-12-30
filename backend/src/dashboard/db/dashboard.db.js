@@ -6,10 +6,14 @@ const pool = require('../../config/db');
 const { formatPgDate, assertValidDateFilters, monthToDateRange } = require('../../middleware/security');
 
 async function getDashboardData(userId, filters = {}) {
-  const { year = '', month = '', startDate = '', endDate = '', page = 1, limit = 25 } = filters;
+  const { year = '', month = '', startDate = '', endDate = '', categories = '', page = 1, limit = 25 } = filters;
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const safePage = Math.max(Number(page) || 1, 1);
   const offset = (safePage - 1) * safeLimit;
+  const selectedCategories = String(categories || '')
+    .split(',')
+    .map((c) => c.trim().toLowerCase())
+    .filter((c) => c && c !== 'all');
 
   // 1. 校验日期参数并构造命中复合 B-tree 索引的日期区间条件（避免 EXTRACT/TO_CHAR 全表扫描）
   const cleanMonth = String(month || '').trim();
@@ -54,11 +58,32 @@ async function getDashboardData(userId, filters = {}) {
   const incParams = [userId];
   const incFilter = buildDateWhere('date', incParams);
   const expParams = [userId];
-  const expFilter = buildDateWhere('date', expParams);
+  let expFilter = buildDateWhere('date', expParams);
+  if (selectedCategories.length > 0) {
+    expParams.push(selectedCategories);
+    expFilter += ` AND LOWER(category) = ANY($${expParams.length}::text[])`;
+  }
+
+  const trendExpParams = [userId];
+  let trendExpCatFilter = '';
+  if (selectedCategories.length > 0) {
+    trendExpParams.push(selectedCategories);
+    trendExpCatFilter = ` AND LOWER(category) = ANY($${trendExpParams.length}::text[])`;
+  }
 
   // 统一采用本位币 MYR 折算列（base_amount_myr）汇总，保证 SGD/USD 等多币种记录与预算、税务报表 100% 口径一致
   const expMyrExpr = 'CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_price END';
   const incMyrExpr = 'CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_amount END';
+
+  const recentParams = [userId];
+  let recentExpCatCond = '';
+  if (selectedCategories.length > 0) {
+    recentParams.push(selectedCategories);
+    recentExpCatCond = ` AND LOWER(category) = ANY($${recentParams.length}::text[])`;
+  }
+  const recentLimitParams = [...recentParams, safeLimit, offset];
+  const limitIdx = recentParams.length + 1;
+  const offsetIdx = recentParams.length + 2;
 
   // 2. 并行执行全部实时统计 SQL
   const [
@@ -93,9 +118,9 @@ async function getDashboardData(userId, filters = {}) {
               TO_CHAR(DATE_TRUNC('month', date), 'Mon') AS label,
               COALESCE(SUM(${expMyrExpr}), 0)::numeric AS total
        FROM expense_record
-       WHERE user_id = $1 AND date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date
+       WHERE user_id = $1 AND date >= (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months')::date${trendExpCatFilter}
        GROUP BY 1, 2 ORDER BY 1 ASC`,
-      [userId]
+      trendExpParams
     ),
     pool.query(
       `SELECT TO_CHAR(DATE_TRUNC('month', date), 'YYYY-MM') AS ym,
@@ -108,22 +133,22 @@ async function getDashboardData(userId, filters = {}) {
     ),
     pool.query(
       `SELECT (
-         (SELECT COUNT(*)::bigint FROM expense_record WHERE user_id = $1) +
+         (SELECT COUNT(*)::bigint FROM expense_record WHERE user_id = $1${recentExpCatCond}) +
          (SELECT COUNT(*)::bigint FROM income_records WHERE user_id = $1)
        ) AS total`,
-      [userId]
+      recentParams
     ),
     pool.query(
       `SELECT id, 'Expense' AS record_type, item_name AS title, category, (${expMyrExpr}) AS amount,
               date AS record_date, entry_source, created_at
-       FROM expense_record WHERE user_id = $1
+       FROM expense_record WHERE user_id = $1${recentExpCatCond}
        UNION ALL
        SELECT id, 'Income' AS record_type, income_name AS title, category, (${incMyrExpr}) AS amount,
               date AS record_date, entry_source, created_at
        FROM income_records WHERE user_id = $1
        ORDER BY record_date DESC, created_at DESC
-       LIMIT $2 OFFSET $3`,
-      [userId, safeLimit, offset]
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      recentLimitParams
     ),
   ]);
 

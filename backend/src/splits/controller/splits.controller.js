@@ -63,7 +63,8 @@ async function createExpenseSplit(req, res) {
   try {
     const body = req.body || {};
     const expenseId = body.expense_id || body.expenseId;
-    const splitMode = String(body.split_mode || body.splitMode || 'items').toLowerCase() === 'full' ? 'full' : 'items';
+    const rawSplitMode = String(body.split_mode || body.splitMode || 'items').toLowerCase();
+    const splitMode = rawSplitMode === 'full' ? 'full' : rawSplitMode === 'custom' ? 'custom' : 'items';
     const selectedItemIds = Array.isArray(body.selected_item_ids)
       ? body.selected_item_ids
       : Array.isArray(body.selectedItemIds)
@@ -126,10 +127,12 @@ async function createExpenseSplit(req, res) {
       }
 
       if (!friendName) continue;
+      const rawAmount = Number(fItem?.amount ?? fItem?.custom_amount ?? 0);
+      const customAmount = Number.isFinite(rawAmount) && rawAmount > 0 ? Number(rawAmount.toFixed(2)) : 0;
       const uniq = friendUserId ? `u:${friendUserId}` : friendRecordId ? `r:${friendRecordId}` : `n:${friendName}`;
       if (!seenKeys.has(uniq)) {
         seenKeys.add(uniq);
-        resolvedFriends.push({ friendUserId, friendRecordId, friendName });
+        resolvedFriends.push({ friendUserId, friendRecordId, friendName, customAmount });
       }
     }
 
@@ -143,7 +146,7 @@ async function createExpenseSplit(req, res) {
     let unsplitTax = 0;
     let unsplitTotal = 0;
 
-    if (splitMode === 'full') {
+    if (splitMode === 'full' || splitMode === 'custom') {
       const expName = String(expense.item_name || expense.items_name || '').toLowerCase();
       if (expense.items_line.length > 0) {
         itemsLine = expense.items_line.map((it) => ({
@@ -193,18 +196,42 @@ async function createExpenseSplit(req, res) {
       unsplitTotal = Number(itemsLine.reduce((sum, it) => sum + it.total_price, 0).toFixed(2));
     }
 
-    // 计算平分人数（如 2 位好友平分则除以 2，若包含自己平分则除以 3）
+    // 自定义金额分账校验：每位好友需 > 0 且总分账金额不超过原账单总额
+    if (splitMode === 'custom') {
+      const invalidFriend = resolvedFriends.find((f) => !(f.customAmount > 0));
+      if (invalidFriend) {
+        return res.status(400).json({ error: 'Please Enter A Valid Positive Amount For Each Selected Friend.' });
+      }
+      const customSum = resolvedFriends.reduce((sum, f) => sum + f.customAmount, 0);
+      if (customSum > unsplitTotal + 0.01) {
+        return res.status(400).json({
+          error: `Total Custom Split (${expense.currency} ${customSum.toFixed(2)}) Cannot Exceed Expense Total (${expense.currency} ${unsplitTotal.toFixed(2)}).`,
+        });
+      }
+    }
+
+    // 计算平分人数（如 2 位好友平分则除以 2，若包含自己平分则除以 3；自定义模式为 1）
     const defaultDivisor = resolvedFriends.length >= 2 ? resolvedFriends.length : 1;
     const requestedDivisor = Number(body.split_divisor || body.splitDivisor || defaultDivisor);
-    const splitDivisor = Math.max(1, Math.min(50, Math.round(requestedDivisor) || 1));
+    const splitDivisor = splitMode === 'custom' ? 1 : Math.max(1, Math.min(50, Math.round(requestedDivisor) || 1));
 
-    const shareOrig = Number((unsplitOrig / splitDivisor).toFixed(2));
-    const shareTax = Number((unsplitTax / splitDivisor).toFixed(2));
-    const shareTotal = Number((unsplitTotal / splitDivisor).toFixed(2));
     const expItemName = String(expense.item_name || expense.items_name || '').toLowerCase();
 
     const createdDtos = [];
+    let firstShareTotal = 0;
     for (const f of resolvedFriends) {
+      let shareOrig = Number((unsplitOrig / splitDivisor).toFixed(2));
+      let shareTax = Number((unsplitTax / splitDivisor).toFixed(2));
+      let shareTotal = Number((unsplitTotal / splitDivisor).toFixed(2));
+
+      if (splitMode === 'custom') {
+        shareTotal = Number(f.customAmount.toFixed(2));
+        const ratio = unsplitTotal > 0 ? shareTotal / unsplitTotal : 0;
+        shareTax = Number((unsplitTax * ratio).toFixed(2));
+        shareOrig = Number(Math.max(0, shareTotal - shareTax).toFixed(2));
+      }
+      if (createdDtos.length === 0) firstShareTotal = shareTotal;
+
       const created = await splitsDb.createSplit({
         expense_id: expense.id,
         owner_user_id: req.user.id,
@@ -237,7 +264,9 @@ async function createExpenseSplit(req, res) {
           type: 'split_tagged',
           title: `Tagged To Pay By ${req.user.fullName}`,
           message:
-            splitDivisor > 1
+            splitMode === 'custom'
+              ? `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} (Custom Share Of ${expense.currency} ${unsplitTotal.toFixed(2)}) For ${expItemName || 'expense'}.`
+              : splitDivisor > 1
               ? `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} (Split 1/${splitDivisor} Of ${expense.currency} ${unsplitTotal.toFixed(2)}) For ${expItemName || 'expense'}.`
               : `${req.user.fullName} Tagged You To Pay ${expense.currency} ${shareTotal.toFixed(2)} For ${expItemName || 'expense'} (${splitMode === 'full' ? 'Full Expense' : `${itemsLine.length} Item(s)`}).`,
           relatedId: created.id,
@@ -249,6 +278,7 @@ async function createExpenseSplit(req, res) {
     }
 
     const friendNamesStr = resolvedFriends.map((f) => f.friendName).join(', ');
+    const customTotalStr = resolvedFriends.reduce((s, f) => s + Number(f.customAmount || 0), 0).toFixed(2);
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -256,14 +286,19 @@ async function createExpenseSplit(req, res) {
       module: 'Friend Splits',
       action: 'Created',
       target: `Split ${friendNamesStr} - ${expItemName}`,
-      details: `Tagged ${resolvedFriends.length} friend(s) (${splitMode} mode, split 1/${splitDivisor} of ${expense.currency} ${unsplitTotal.toFixed(2)} = ${expense.currency} ${shareTotal.toFixed(2)} each, status=${status}).`,
+      details:
+        splitMode === 'custom'
+          ? `Tagged ${resolvedFriends.length} friend(s) (custom mode, total ${expense.currency} ${customTotalStr} of ${expense.currency} ${unsplitTotal.toFixed(2)}, status=${status}).`
+          : `Tagged ${resolvedFriends.length} friend(s) (${splitMode} mode, split 1/${splitDivisor} of ${expense.currency} ${unsplitTotal.toFixed(2)} = ${expense.currency} ${firstShareTotal.toFixed(2)} each, status=${status}).`,
     });
 
     return res.status(201).json({
       message:
-        resolvedFriends.length > 1
-          ? `Created ${resolvedFriends.length} Equal Friend Splits (${expense.currency} ${shareTotal.toFixed(2)} each, from ${expense.currency} ${unsplitTotal.toFixed(2)}) Successfully.`
-          : `Friend Split Created For ${resolvedFriends[0].friendName} (${expense.currency} ${shareTotal.toFixed(2)}) Successfully.`,
+        splitMode === 'custom'
+          ? `Created ${resolvedFriends.length} Custom Friend Split(s) (${expense.currency} ${customTotalStr} total) Successfully.`
+          : resolvedFriends.length > 1
+          ? `Created ${resolvedFriends.length} Equal Friend Splits (${expense.currency} ${firstShareTotal.toFixed(2)} each, from ${expense.currency} ${unsplitTotal.toFixed(2)}) Successfully.`
+          : `Friend Split Created For ${resolvedFriends[0].friendName} (${expense.currency} ${firstShareTotal.toFixed(2)}) Successfully.`,
       split: createdDtos[0],
       splits: createdDtos,
     });

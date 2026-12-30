@@ -32,11 +32,15 @@ function toExpenseDto(row) {
     category: String(row.category || 'other').toLowerCase(),
     payment_method: String(row.payment_method || 'cash').toLowerCase(),
     date: formatPgDate(row.date),
-    time: String(row.time || '00:00:00'),
+    time: String(row.time || ''),
     currency: String(row.currency || 'MYR').toUpperCase(),
     tax_relief_category: String(row.tax_relief_category || 'none').toLowerCase(),
     original_total_price: Number(row.original_total_price || 0),
+    tax_rate: Number(row.tax_rate || 0),
     total_tax: Number(row.total_tax || 0),
+    service_charge_rate: Number(row.service_charge_rate || 0),
+    service_charge: Number(row.service_charge || 0),
+    other_charges: Number(row.other_charges || 0),
     total_price: totalPrice,
     notes: String(row.notes || ''),
     entry_source: String(row.entry_source || 'manual').toLowerCase(),
@@ -76,32 +80,48 @@ function normalizeExpensePayload(body = {}) {
     });
 
   let originalTotalPrice;
-  let totalTax;
-  let totalPrice;
+  const taxRate = Math.max(0, Math.min(100, Number(body.tax_rate ?? body.taxRate ?? 0) || 0));
+  const serviceChargeRate = Math.max(0, Math.min(100, Number(body.service_charge_rate ?? body.serviceChargeRate ?? 0) || 0));
+  const otherCharges = Number(Number(body.other_charges ?? body.otherCharges ?? 0) || 0);
 
   if (itemsLine.length > 0) {
     originalTotalPrice = Number(
       itemsLine.reduce((sum, it) => sum + it.quantity * it.original_price, 0).toFixed(2)
     );
-    totalTax = Number(itemsLine.reduce((sum, it) => sum + it.tax, 0).toFixed(2));
-    totalPrice = Number(itemsLine.reduce((sum, it) => sum + it.total_price, 0).toFixed(2));
   } else {
     originalTotalPrice = Math.max(0, Number(body.original_total_price ?? body.subtotal ?? 0) || 0);
-    totalTax = Math.max(0, Number(body.total_tax ?? body.taxAmount ?? 0) || 0);
-    const fallbackTotal = Number((originalTotalPrice + totalTax).toFixed(2));
-    totalPrice =
-      body.total_price !== undefined && body.total_price !== ''
-        ? Math.max(0, Number(body.total_price) || 0)
-        : fallbackTotal;
-    if (originalTotalPrice === 0 && totalPrice > 0) {
-      originalTotalPrice = Number(Math.max(0, totalPrice - totalTax).toFixed(2));
-    }
+  }
+
+  const serviceCharge =
+    body.service_charge !== undefined && body.service_charge !== ''
+      ? Math.max(0, Number(body.service_charge) || 0)
+      : Number(((originalTotalPrice * serviceChargeRate) / 100).toFixed(2));
+
+  const itemTaxSum = Number(itemsLine.reduce((sum, it) => sum + it.tax, 0).toFixed(2));
+  let totalTax;
+  if (body.total_tax !== undefined && body.total_tax !== '') {
+    totalTax = Math.max(0, Number(body.total_tax) || 0);
+  } else if (taxRate > 0) {
+    totalTax = Number(((originalTotalPrice * taxRate) / 100).toFixed(2));
+  } else {
+    totalTax = itemTaxSum;
+  }
+
+  const computedGrand = Number((originalTotalPrice + serviceCharge + totalTax + otherCharges).toFixed(2));
+  let totalPrice =
+    body.total_price !== undefined && body.total_price !== '' && itemsLine.length === 0 && originalTotalPrice === 0
+      ? Math.max(0, Number(body.total_price) || 0)
+      : computedGrand;
+
+  if (itemsLine.length === 0 && originalTotalPrice === 0 && totalPrice > 0) {
+    originalTotalPrice = Number(Math.max(0, totalPrice - totalTax - serviceCharge - otherCharges).toFixed(2));
   }
 
   const taxReliefCategory = String(body.tax_relief_category ?? body.taxReliefCategory ?? 'none')
     .trim()
     .toLowerCase() || 'none';
   const mainItemName = String(body.item_name ?? body.items_name ?? body.merchantName ?? '').trim().toLowerCase();
+  const rawTime = body.time !== undefined ? body.time : body.expenseTime;
 
   return {
     item_name: mainItemName,
@@ -109,11 +129,15 @@ function normalizeExpensePayload(body = {}) {
     category: String(body.category || 'other').trim().toLowerCase(),
     payment_method: String(body.payment_method ?? body.paymentMethod ?? 'cash').trim().toLowerCase(),
     date: formatPgDate(body.date ?? body.expenseDate, formatPgDate(now)),
-    time: String(body.time ?? body.expenseTime ?? now.toTimeString().slice(0, 8)).slice(0, 20),
+    time: rawTime !== undefined && rawTime !== null ? String(rawTime).trim().slice(0, 20) : '',
     currency: String(body.currency || 'MYR').trim().toUpperCase(),
     tax_relief_category: taxReliefCategory,
     original_total_price: Number(originalTotalPrice.toFixed(2)),
+    tax_rate: Number(taxRate.toFixed(2)),
     total_tax: Number(totalTax.toFixed(2)),
+    service_charge_rate: Number(serviceChargeRate.toFixed(2)),
+    service_charge: Number(serviceCharge.toFixed(2)),
+    other_charges: Number(otherCharges.toFixed(2)),
     total_price: Number(totalPrice.toFixed(2)),
     notes: String(body.notes || '').trim().toLowerCase(),
     entry_source: String(body.entry_source ?? body.entrySource ?? body.source ?? 'manual')

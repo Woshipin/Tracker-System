@@ -3,7 +3,24 @@
  */
 'use client';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+const PRIMARY_API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
+const FALLBACK_API_BASE = (
+  process.env.NEXT_PUBLIC_FALLBACK_API_URL || 'https://tracker-system-backend-679746184691.us-central1.run.app/api'
+).replace(/\/$/, '');
+let activeApiBase = PRIMARY_API_BASE;
+
+async function fetchApiWithFallback(path: string, init: RequestInit): Promise<Response> {
+  const isLocalTarget = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(activeApiBase);
+  try {
+    return await fetch(`${activeApiBase}${path}`, init);
+  } catch (err) {
+    if (isLocalTarget && FALLBACK_API_BASE && FALLBACK_API_BASE !== activeApiBase) {
+      activeApiBase = FALLBACK_API_BASE;
+      return await fetch(`${activeApiBase}${path}`, init);
+    }
+    throw err;
+  }
+}
 const TOKEN_KEY = 'tracker_system_access_token';
 const REFRESH_KEY = 'tracker_system_refresh_token';
 const LAST_ACTIVITY_KEY = 'tracker_system_last_activity_at';
@@ -79,7 +96,7 @@ async function attemptTokenRefresh(): Promise<string | null> {
   refreshInFlight = (async () => {
     try {
       const refreshToken = getStoredRefreshToken();
-      const res = await fetch(`${API_BASE}/auth/refresh`, {
+      const res = await fetchApiWithFallback('/auth/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -134,7 +151,7 @@ export async function apiRequest<T = any>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetchApiWithFallback(path, {
     method,
     headers,
     credentials: 'include',

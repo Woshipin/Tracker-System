@@ -192,10 +192,11 @@ async function createExpenseWithItems(userId, data) {
     const { rows } = await client.query(
       `INSERT INTO expense_record (
          user_id, item_name, category, payment_method, date, time,
-         currency, tax_relief_category, original_total_price, total_tax, total_price,
+         currency, tax_relief_category, original_total_price, tax_rate, total_tax,
+         service_charge_rate, service_charge, other_charges, total_price,
          notes, entry_source, exchange_rate, base_amount_myr
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        RETURNING *`,
       [
         userId,
@@ -203,11 +204,15 @@ async function createExpenseWithItems(userId, data) {
         data.category,
         data.payment_method,
         data.date,
-        data.time,
+        data.time ?? '',
         data.currency || 'MYR',
         data.tax_relief_category || 'none',
         data.original_total_price,
+        Number(data.tax_rate || 0),
         data.total_tax,
+        Number(data.service_charge_rate || 0),
+        Number(data.service_charge || 0),
+        Number(data.other_charges || 0),
         data.total_price,
         data.notes || '',
         data.entry_source || data.source || 'manual',
@@ -263,25 +268,33 @@ async function updateExpenseWithItems(expenseId, userId, data) {
            currency = $6,
            tax_relief_category = $7,
            original_total_price = $8,
-           total_tax = $9,
-           total_price = $10,
-           notes = $11,
-           entry_source = $12,
-           exchange_rate = $13,
-           base_amount_myr = $14,
+           tax_rate = $9,
+           total_tax = $10,
+           service_charge_rate = $11,
+           service_charge = $12,
+           other_charges = $13,
+           total_price = $14,
+           notes = $15,
+           entry_source = $16,
+           exchange_rate = $17,
+           base_amount_myr = $18,
            updated_at = NOW()
-       WHERE id = $15 AND user_id = $16
+       WHERE id = $19 AND user_id = $20
        RETURNING *`,
       [
         data.item_name || existing.rows[0].item_name,
         data.category || existing.rows[0].category,
         data.payment_method || existing.rows[0].payment_method,
         data.date || existing.rows[0].date,
-        data.time || existing.rows[0].time,
+        data.time !== undefined ? data.time : existing.rows[0].time,
         data.currency || existing.rows[0].currency,
         data.tax_relief_category || existing.rows[0].tax_relief_category || 'none',
         data.original_total_price,
+        Number(data.tax_rate || 0),
         data.total_tax,
+        Number(data.service_charge_rate || 0),
+        Number(data.service_charge || 0),
+        Number(data.other_charges || 0),
         data.total_price,
         data.notes ?? existing.rows[0].notes,
         data.entry_source || existing.rows[0].entry_source || 'manual',

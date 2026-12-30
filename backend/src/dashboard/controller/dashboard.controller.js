@@ -31,7 +31,7 @@ const { isValidUuid, sendSafeError } = require('../../middleware/security');
 // 1. 获取实时仪表盘统计数据（带 20 秒 Single-Flight 防击穿热点缓存 + 实时预算超速预警概要）
 async function getSummary(req, res) {
   try {
-    const cacheKey = `dash:${req.user.id}:${req.query.year || ''}:${req.query.month || ''}:${req.query.startDate || ''}:${req.query.endDate || ''}:${req.query.page || 1}:${req.query.limit || 25}`;
+    const cacheKey = `dash:${req.user.id}:${req.query.year || ''}:${req.query.month || ''}:${req.query.startDate || ''}:${req.query.endDate || ''}:${req.query.categories || ''}:${req.query.page || 1}:${req.query.limit || 25}`;
     const bypassCache = req.query.refresh === '1' || req.query.refresh === 'true';
 
     const loadDashboardPayload = async () => {
@@ -41,6 +41,7 @@ async function getSummary(req, res) {
           month: req.query.month || '',
           startDate: req.query.startDate || '',
           endDate: req.query.endDate || '',
+          categories: req.query.categories || '',
           page: req.query.page || 1,
           limit: req.query.limit || 25,
         }),

@@ -35,7 +35,11 @@ async function runExpensesMigration() {
         currency VARCHAR(10) NOT NULL DEFAULT 'MYR',
         tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none',
         original_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        tax_rate NUMERIC(6, 2) NOT NULL DEFAULT 0,
         total_tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        service_charge_rate NUMERIC(6, 2) NOT NULL DEFAULT 0,
+        service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0,
+        other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         notes TEXT NOT NULL DEFAULT '',
         entry_source VARCHAR(40) NOT NULL DEFAULT 'manual',
@@ -61,6 +65,12 @@ async function runExpensesMigration() {
 
     // 若之前同时存在 expenses 与 expense_record，删除残留旧 expenses 表
     await client.query('DROP TABLE IF EXISTS expenses CASCADE;');
+
+    // 1b. 无损增量字段（税率 %、服务费 % 与金额、其他费用/四舍五入）
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(6, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge_rate NUMERIC(6, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
 
     // 2. 创建百万级数据复合索引（含 Keyset Cursor 游标索引、LHDN 税务标签索引与全文搜索索引）
     await client.query('DROP INDEX IF EXISTS idx_expenses_user_date;');

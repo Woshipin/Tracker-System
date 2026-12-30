@@ -20,6 +20,7 @@ from .config import (
 from .guardrails import (
     check_security_violation,
     check_off_topic,
+    detect_language,
     redact_sensitive_output,
 )
 from .prompts import build_system_prompt
@@ -28,7 +29,7 @@ from .tools_schema import (
     get_permitted_tools_openai,
     is_tool_permitted,
 )
-from .intent_engine import plan_with_local_engine, compose_empathetic_tool_reply
+from .intent_engine import plan_with_local_engine, compose_empathetic_tool_reply, extract_date_from_text
 
 # 1. 全局复用 httpx.AsyncClient 连接池（避免每次 AI 请求重复建立 TCP/TLS 握手）
 _HTTP_CLIENT: Optional[httpx.AsyncClient] = None
@@ -194,7 +195,7 @@ async def plan_chat_turn(
         gemini_tools = get_permitted_tools_gemini(allowed_pages, user_role)
         openai_tools = get_permitted_tools_openai(allowed_pages, user_role)
         allowed_names = [t["name"] for t in gemini_tools]
-        system_prompt = build_system_prompt(user_context, allowed_names, user_message=message)
+        system_prompt = build_system_prompt(user_context, allowed_names, user_message=message) + "\n\n" + _language_directive(message)
 
         llm_res = None
         if GEMINI_API_KEY:
@@ -235,10 +236,22 @@ async def plan_chat_turn(
 
         if llm_res:
             if llm_res["status"] == "tool_calls":
-                safe_calls = [
-                    tc for tc in llm_res["tool_calls"]
-                    if is_tool_permitted(tc.get("name", ""), allowed_pages, user_role)
-                ]
+                # Deterministic safety enrichment: ensure relative dates & [CONFIRM_DELETE] UUIDs are never dropped by LLM
+                local_calls = local_plan.get("tool_calls") or []
+                if local_calls and local_calls[0].get("name", "").endswith("_delete") and local_calls[0].get("arguments", {}).get("confirmed") and local_calls[0].get("arguments", {}).get("id"):
+                    return {**local_plan, "reply": redact_sensitive_output(local_plan.get("reply", "")), "provider": llm_res.get("provider", "gemini")}
+                inferred_date = extract_date_from_text(message)
+                safe_calls = []
+                for tc in llm_res["tool_calls"]:
+                    if not is_tool_permitted(tc.get("name", ""), allowed_pages, user_role):
+                        continue
+                    args = dict(tc.get("arguments") or {})
+                    if tc.get("name") == "expense_add" and isinstance(args.get("expenses"), list):
+                        args["expenses"] = [
+                            {**exp, "date": exp.get("date") or inferred_date} if isinstance(exp, dict) else exp
+                            for exp in args["expenses"]
+                        ]
+                    safe_calls.append({**tc, "arguments": args})
                 if safe_calls:
                     return {**llm_res, "tool_calls": safe_calls, "blocked": False}
             elif llm_res.get("reply"):
@@ -256,12 +269,23 @@ async def plan_chat_turn(
     }
 
 
+def _language_directive(user_message: str) -> str:
+    lang = detect_language(user_message)
+    if lang == "zh":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Chinese. You MUST reply ONLY in warm, natural Simplified Chinese (简体中文), regardless of any earlier English messages."
+    if lang == "ms":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Bahasa Melayu. You MUST reply ONLY in natural Bahasa Melayu, regardless of any earlier messages."
+    return "CRITICAL LANGUAGE RULE: The user wrote in English. You MUST reply ONLY in warm, natural English."
+
+
 def _build_finalize_prompt(user_message: str, tool_results: List[Dict[str, Any]]) -> str:
+    lang_rule = _language_directive(user_message)
     return (
         f"User asked: {user_message}\n\n"
+        f"{lang_rule}\n\n"
         f"Verified PostgreSQL Tool Execution Results (USE ONLY THESE EXACT FACTS, NEVER INVENT NUMBERS):\n"
         f"{json.dumps(tool_results, ensure_ascii=False)}\n\n"
-        "Write a warm, empathetic, human-like response as 小追 (Aria) matching the user's language (Chinese, English, or Bahasa Melayu). "
+        "Write a warm, empathetic, human-like response as 小追 (Aria) strictly following the CRITICAL LANGUAGE RULE above. "
         "If any tool returned requiresConfirmation=true, clearly show the matched item and keep the exact [CONFIRM_DELETE:...] token so the user can confirm. "
         "Never expose passwords, secrets, full card numbers, or CVV."
     )

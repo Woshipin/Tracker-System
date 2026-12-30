@@ -64,11 +64,21 @@ export default function DashboardPage() {
     ? { borderRadius: '10px', border: '1px solid #334155', backgroundColor: '#0F172A', color: '#F8FAFC', fontSize: '12px' }
     : { borderRadius: '10px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: '12px' };
 
-  // 1. 筛选与分页状态
+  // 1. 筛选与分页状态（默认展示当前月份，支持多选 Expense Category）
+  const currentMonthStr = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
   const [year, setYear] = useState('');
-  const [month, setMonth] = useState('');
+  const [month, setMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [allExpenseCategories, setAllExpenseCategories] = useState<string[]>([]);
+  const [catDropdownOpen, setCatDropdownOpen] = useState(false);
   const [page, setPage] = useState(1);
 
   const [loading, setLoading] = useState(true);
@@ -76,6 +86,12 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<any>(null);
   const [chartMode, setChartMode] = useState<'combined' | 'expense'>('combined');
   const [recentExpanded, setRecentExpanded] = useState(true);
+
+  useEffect(() => {
+    apiRequest<{ items?: Array<{ name: string }> }>('/master/categories?module=expense')
+      .then((res) => setAllExpenseCategories((res.items || []).map((c) => c.name)))
+      .catch(() => {});
+  }, []);
 
   // 2. 从后端实时读取 PostgreSQL 统计数据
   const loadDashboard = useCallback(
@@ -88,9 +104,10 @@ export default function DashboardPage() {
       try {
         const qs = new URLSearchParams();
         if (year) qs.set('year', year);
-        if (month) qs.set('month', month.includes('-') ? month.split('-')[1] : month);
+        if (month) qs.set('month', month);
         if (startDate) qs.set('startDate', startDate);
         if (endDate) qs.set('endDate', endDate);
+        if (selectedCategories.length > 0) qs.set('categories', selectedCategories.join(','));
         qs.set('page', String(page));
         qs.set('limit', '25');
 
@@ -104,7 +121,7 @@ export default function DashboardPage() {
         setRefreshing(false);
       }
     },
-    [year, month, startDate, endDate, page, canAccessPage, showError, showSuccess]
+    [year, month, startDate, endDate, selectedCategories, page, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -171,11 +188,71 @@ export default function DashboardPage() {
             setEndDate(v);
             setPage(1);
           }}
+          extraFilterSlot={
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setCatDropdownOpen((v) => !v)}
+                className="ledger-input py-2 px-3 text-xs flex items-center gap-1.5 min-w-[160px] justify-between"
+              >
+                <span className="truncate">
+                  {selectedCategories.length === 0
+                    ? 'Category: All'
+                    : selectedCategories.length === 1
+                    ? `Category: ${formatLabel(selectedCategories[0])}`
+                    : `Categories (${selectedCategories.length})`}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+              </button>
+              {catDropdownOpen && (
+                <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#0F172A] shadow-xl p-2 z-30 space-y-1 max-h-64 overflow-y-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategories([]);
+                      setPage(1);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+                      selectedCategories.length === 0
+                        ? 'bg-[#111827] text-white dark:bg-white dark:text-[#0F172A]'
+                        : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                    }`}
+                  >
+                    All Categories
+                  </button>
+                  {allExpenseCategories.map((cat) => {
+                    const checked = selectedCategories.includes(cat);
+                    return (
+                      <label
+                        key={cat}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedCategories((prev) =>
+                              prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                            );
+                            setPage(1);
+                          }}
+                          className="w-3.5 h-3.5 accent-[#111827]"
+                        />
+                        <span>{formatLabel(cat)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          }
           onReset={() => {
             setYear('');
-            setMonth('');
+            setMonth(currentMonthStr);
             setStartDate('');
             setEndDate('');
+            setSelectedCategories([]);
+            setCatDropdownOpen(false);
             setPage(1);
           }}
           onRefresh={() => loadDashboard(true)}

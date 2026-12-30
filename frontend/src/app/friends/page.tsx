@@ -15,6 +15,7 @@ import { PaginationBar } from '@/components/Pagination';
 import { LoadingButton } from '@/components/LoadingButton';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
+import { PhoneInput, splitPhoneValue, validateGlobalPhone } from '@/components/PhoneInput';
 
 interface FriendCategoryOption {
   id: string;
@@ -22,28 +23,6 @@ interface FriendCategoryOption {
   is_system_default: boolean;
 }
 const FRIEND_STATUSES = ['all', 'active', 'inactive', 'pending'];
-const PHONE_COUNTRY_CODES = [
-  { code: '+60', label: '🇲🇾 +60' },
-  { code: '+65', label: '🇸🇬 +65' },
-  { code: '+86', label: '🇨🇳 +86' },
-  { code: '+62', label: '🇮🇩 +62' },
-  { code: '+66', label: '🇹🇭 +66' },
-  { code: '+1', label: '🇺🇸 +1' },
-  { code: '+44', label: '🇬🇧 +44' },
-  { code: '+61', label: '🇦🇺 +61' },
-  { code: '+81', label: '🇯🇵 +81' },
-  { code: '+82', label: '🇰🇷 +82' },
-];
-
-function splitPhoneValue(rawPhone = ''): { code: string; local: string } {
-  const clean = String(rawPhone || '').trim();
-  if (!clean) return { code: '+60', local: '' };
-  const matched = PHONE_COUNTRY_CODES.find((c) => clean.startsWith(c.code));
-  if (matched) {
-    return { code: matched.code, local: clean.slice(matched.code.length).trim() };
-  }
-  return { code: '+60', local: clean };
-}
 
 interface FriendRecord {
   id: string;
@@ -193,12 +172,14 @@ export default function FriendRecordsPage() {
     setModalOpen(true);
   };
 
-  // 5. 红框表单验证（所有字段均允许为空；若填写了 Email 则校验格式）
+  // 5. 红框表单验证（所有字段均允许为空；若填写了 Email 或 Phone 则按全球规则校验）
   const validate = () => {
     const next: Record<string, string> = {};
     if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       next.email = 'Please Enter A Valid Email.';
     }
+    const phoneErr = validateGlobalPhone(form.phoneCode, form.phoneLocal);
+    if (phoneErr) next.phone = phoneErr;
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -554,32 +535,19 @@ export default function FriendRecordsPage() {
 
             <div>
               <label className="block font-semibold text-[#334155] mb-1">Phone Number (Optional)</label>
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={form.phoneCode}
-                  onChange={(e) => setForm({ ...form, phoneCode: e.target.value })}
-                  className="ledger-input w-[108px] shrink-0 py-2 text-xs"
-                >
-                  {PHONE_COUNTRY_CODES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  value={form.phoneLocal}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      phoneLocal: e.target.value.replace(/[^\d\s-]/g, '').slice(0, 16),
-                    })
-                  }
-                  placeholder="12-345 6789"
-                  className="ledger-input flex-1"
-                />
-              </div>
+              <PhoneInput
+                code={form.phoneCode}
+                local={form.phoneLocal}
+                onCodeChange={(code) => {
+                  setForm({ ...form, phoneCode: code });
+                  if (errors.phone) setErrors((p) => ({ ...p, phone: '' }));
+                }}
+                onLocalChange={(local) => {
+                  setForm({ ...form, phoneLocal: local });
+                  if (errors.phone) setErrors((p) => ({ ...p, phone: '' }));
+                }}
+                error={errors.phone}
+              />
             </div>
           </div>
 

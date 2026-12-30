@@ -4,7 +4,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Plus, Pencil, Trash2, Eye } from 'lucide-react';
+import { Camera, Plus, Pencil, Trash2, Eye, Repeat, Play, Pause } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
@@ -85,6 +85,20 @@ export default function IncomePage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // 1b. 固定月薪 / 周期性收入规则状态
+  const [fixedIncomeRules, setFixedIncomeRules] = useState<any[]>([]);
+  const [fixedModalOpen, setFixedModalOpen] = useState(false);
+  const [savingFixed, setSavingFixed] = useState(false);
+  const [fixedBusyId, setFixedBusyId] = useState<string | null>(null);
+  const [fixedForm, setFixedForm] = useState({
+    title: 'Monthly Salary',
+    category: 'salary',
+    amount: '',
+    frequency: 'monthly',
+    next_run_date: new Date().toISOString().slice(0, 10),
+    notes: '',
+  });
   const [form, setForm] = useState({
     income_name: '',
     category: 'sales',
@@ -130,10 +144,12 @@ export default function IncomePage() {
         if (startDate) qs.set('startDate', startDate);
         if (endDate) qs.set('endDate', endDate);
 
-        const res = await apiRequest<{ income: IncomeRecord[]; pagination: any }>(
-          `/income?${qs.toString()}`
-        );
+        const [res, recRes] = await Promise.all([
+          apiRequest<{ income: IncomeRecord[]; pagination: any }>(`/income?${qs.toString()}`),
+          apiRequest<{ rules: any[] }>('/recurring?entry_type=income').catch(() => ({ rules: [] })),
+        ]);
         setRecords(res.income || []);
+        setFixedIncomeRules((recRes.rules || []).filter((r: any) => r.entry_type === 'income'));
         if (res.pagination) setPagination(res.pagination);
         if (showToast) showSuccess('Income Refreshed', 'Income Records Synced With Database.');
       } catch (err: any) {
@@ -389,6 +405,24 @@ export default function IncomePage() {
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Income</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFixedForm({
+                    title: 'Monthly Salary',
+                    category: 'salary',
+                    amount: '',
+                    frequency: 'monthly',
+                    next_run_date: new Date().toISOString().slice(0, 10),
+                    notes: '',
+                  });
+                  setFixedModalOpen(true);
+                }}
+                className="btn-secondary py-2 text-xs"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>Set Fixed Salary</span>
+              </button>
               <LoadingButton
                 type="button"
                 variant="secondary"
@@ -403,6 +437,88 @@ export default function IncomePage() {
             </>
           }
         />
+
+        {/* 固定月收入 / 自动发薪规则卡片 */}
+        {fixedIncomeRules.length > 0 && (
+          <div className="ledger-card p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Repeat className="w-4 h-4 text-[#059669]" />
+                <span className="font-display font-bold text-xs text-[#0F172A]">
+                  Fixed Recurring Income ({fixedIncomeRules.filter((r) => r.status === 'active').length} Active)
+                </span>
+              </div>
+              <span className="text-[11px] text-[#64748B]">
+                Auto-records on schedule · Add extra freelance/bonus anytime with Add Income
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {fixedIncomeRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#0F172A] truncate">
+                      {formatLabel(rule.rule_name || rule.title)}
+                    </div>
+                    <div className="text-[11px] text-[#059669] font-bold tabular-nums">
+                      + {formatCurrency(rule.amount, rule.currency || 'MYR')} / {formatLabel(rule.frequency)}
+                    </div>
+                    <div className="text-[10px] text-[#64748B]">
+                      Next: {formatDate(rule.next_run_date)} · {rule.status === 'active' ? 'Active' : 'Paused'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={fixedBusyId === rule.id}
+                      onClick={async () => {
+                        setFixedBusyId(rule.id);
+                        try {
+                          await apiRequest(`/recurring/${rule.id}/run-now`, { method: 'POST' });
+                          showSuccess('Income Recorded', `${formatLabel(rule.rule_name || rule.title)} added to Income Records.`);
+                          await loadIncome(false);
+                        } catch (err: any) {
+                          showError('Record Failed', err.message);
+                        } finally {
+                          setFixedBusyId(null);
+                        }
+                      }}
+                      className="btn-secondary py-1 px-2 text-[11px]"
+                      title="Record Now"
+                    >
+                      <Play className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={fixedBusyId === rule.id}
+                      onClick={async () => {
+                        setFixedBusyId(rule.id);
+                        try {
+                          const nextStatus = rule.status === 'active' ? 'paused' : 'active';
+                          await apiRequest(`/recurring/${rule.id}`, {
+                            method: 'PUT',
+                            body: { status: nextStatus },
+                          });
+                          await loadIncome(false);
+                        } catch (err: any) {
+                          showError('Update Failed', err.message);
+                        } finally {
+                          setFixedBusyId(null);
+                        }
+                      }}
+                      className="btn-secondary py-1 px-2 text-[11px]"
+                      title={rule.status === 'active' ? 'Pause Rule' : 'Resume Rule'}
+                    >
+                      {rule.status === 'active' ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 收入数据主表 */}
         <div className="ledger-card overflow-hidden">
@@ -859,6 +975,124 @@ export default function IncomePage() {
               className="text-xs py-2"
             >
               {editingId ? 'Update Income' : 'Save Income'}
+            </LoadingButton>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={fixedModalOpen}
+        onClose={() => setFixedModalOpen(false)}
+        title="Set Fixed Monthly Income / Salary"
+        subtitle="Automatically records your recurring salary on schedule so you only add extra income manually."
+        maxWidthClass="max-w-lg"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (savingFixed) return;
+            const amt = Number(fixedForm.amount || 0);
+            if (!fixedForm.title.trim() || !(amt > 0) || !fixedForm.next_run_date) {
+              showError('Validation Error', 'Please enter Title, positive Amount, and Next Pay Date.');
+              return;
+            }
+            setSavingFixed(true);
+            try {
+              await withMinDelay(
+                apiRequest('/recurring', {
+                  method: 'POST',
+                  body: {
+                    entry_type: 'income',
+                    rule_name: fixedForm.title.trim().toLowerCase(),
+                    category: fixedForm.category.toLowerCase(),
+                    amount: amt,
+                    currency: user?.currency || 'MYR',
+                    frequency: fixedForm.frequency,
+                    next_run_date: fixedForm.next_run_date,
+                    auto_create: true,
+                    notes: fixedForm.notes.trim(),
+                  },
+                }),
+                280
+              );
+              showSuccess('Fixed Income Rule Saved', 'Your recurring income schedule is now active.');
+              setFixedModalOpen(false);
+              await loadIncome(false);
+            } catch (err: any) {
+              showError('Save Failed', err.message);
+            } finally {
+              setSavingFixed(false);
+            }
+          }}
+          className="space-y-3.5 text-xs"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-[#334155] mb-1">Income Title *</label>
+              <input
+                type="text"
+                value={fixedForm.title}
+                onChange={(e) => setFixedForm((p) => ({ ...p, title: e.target.value }))}
+                placeholder="e.g. Monthly Salary"
+                className="ledger-input"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#334155] mb-1">Category *</label>
+              <select
+                value={fixedForm.category}
+                onChange={(e) => setFixedForm((p) => ({ ...p, category: e.target.value }))}
+                className="ledger-input"
+              >
+                {dbIncomeCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {formatLabel(c.name)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#334155] mb-1">
+                Fixed Amount ({user?.currency || 'MYR'}) *
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                placeholder="2800.00"
+                value={fixedForm.amount}
+                onChange={(e) => setFixedForm((p) => ({ ...p, amount: e.target.value }))}
+                className="ledger-input tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#334155] mb-1">Frequency *</label>
+              <select
+                value={fixedForm.frequency}
+                onChange={(e) => setFixedForm((p) => ({ ...p, frequency: e.target.value }))}
+                className="ledger-input"
+              >
+                <option value="monthly">Monthly</option>
+                <option value="weekly">Weekly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-[#334155] mb-1">Next Pay / Auto-Record Date *</label>
+              <input
+                type="date"
+                value={fixedForm.next_run_date}
+                onChange={(e) => setFixedForm((p) => ({ ...p, next_run_date: e.target.value }))}
+                className="ledger-input"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setFixedModalOpen(false)} className="btn-secondary text-xs py-2">
+              Cancel
+            </button>
+            <LoadingButton type="submit" loading={savingFixed} loadingText="Saving..." className="text-xs py-2">
+              Save Fixed Income
             </LoadingButton>
           </div>
         </form>

@@ -61,7 +61,11 @@ interface ExpenseRecord {
   date: string;
   time: string;
   original_total_price: number;
+  tax_rate?: number;
   total_tax: number;
+  service_charge_rate?: number;
+  service_charge?: number;
+  other_charges?: number;
   total_price: number;
   payment_method: string;
   entry_source: string;
@@ -142,7 +146,11 @@ export default function ExpensesPage() {
     currency: 'MYR',
     tax_relief_category: 'none',
     original_total_price: '',
+    tax_rate: '',
     total_tax: '0',
+    service_charge_rate: '',
+    service_charge: '',
+    other_charges: '',
     total_price: '',
     notes: '',
     items_line: [
@@ -294,13 +302,17 @@ export default function ExpensesPage() {
       items_name: '',
       category: dbCategories[0]?.name || 'dining',
       date: new Date().toISOString().slice(0, 10),
-      time: nowTimeStr(),
+      time: '',
       payment_method: dbPaymentMethods[0]?.name || 'cash',
       entry_source: 'manual',
       currency: user?.currency || dbCurrencies[0]?.code || 'MYR',
       tax_relief_category: dbLhdnTags[0]?.tag_key || 'none',
       original_total_price: '',
+      tax_rate: '',
       total_tax: '',
+      service_charge_rate: '',
+      service_charge: '',
+      other_charges: '',
       total_price: '',
       notes: '',
       items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
@@ -315,13 +327,17 @@ export default function ExpensesPage() {
       items_name: formatLabel(exp.items_name),
       category: exp.category,
       date: exp.date,
-      time: exp.time || nowTimeStr(),
+      time: exp.time || '',
       payment_method: exp.payment_method || 'cash',
       entry_source: exp.entry_source || 'manual',
       currency: exp.currency || 'MYR',
       tax_relief_category: exp.tax_relief_category || 'none',
       original_total_price: String(exp.original_total_price),
+      tax_rate: exp.tax_rate ? String(exp.tax_rate) : '',
       total_tax: String(exp.total_tax),
+      service_charge_rate: exp.service_charge_rate ? String(exp.service_charge_rate) : '',
+      service_charge: exp.service_charge ? String(exp.service_charge) : '',
+      other_charges: exp.other_charges ? String(exp.other_charges) : '',
       total_price: String(exp.total_price),
       notes: exp.notes || '',
       items_line:
@@ -364,21 +380,29 @@ export default function ExpensesPage() {
             .toFixed(2)
         )
       : Number(form.original_total_price || 0);
+  const itemLineTaxTotal = Number(
+    validItemsPreview.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2)
+  );
+  const computedServiceCharge =
+    form.service_charge_rate !== ''
+      ? Number(((computedOriginalTotal * Number(form.service_charge_rate || 0)) / 100).toFixed(2))
+      : Number(form.service_charge || 0);
   const computedTaxTotal =
-    validItemsPreview.length > 0
-      ? Number(validItemsPreview.reduce((s, it) => s + Number(it.tax || 0), 0).toFixed(2))
-      : Number(form.total_tax || 0);
-  const computedGrandTotal =
-    validItemsPreview.length > 0
-      ? Number(validItemsPreview.reduce((s, it) => s + Number(it.total_price || 0), 0).toFixed(2))
-      : Number((computedOriginalTotal + computedTaxTotal).toFixed(2));
+    form.tax_rate !== ''
+      ? Number(((computedOriginalTotal * Number(form.tax_rate || 0)) / 100).toFixed(2))
+      : form.total_tax !== ''
+      ? Number(form.total_tax || 0)
+      : itemLineTaxTotal;
+  const computedOtherCharges = Number(form.other_charges || 0);
+  const computedGrandTotal = Number(
+    (computedOriginalTotal + computedServiceCharge + computedTaxTotal + computedOtherCharges).toFixed(2)
+  );
 
-  // 9. 表单红框验证
+  // 9. 表单红框验证（Time 改为非必填）
   const validateExpenseForm = () => {
     const next: Record<string, string> = {};
     if (!form.items_name.trim()) next.items_name = 'Items Name Is Required.';
     if (!form.date) next.date = 'Date Is Required.';
-    if (!form.time) next.time = 'Time Is Required.';
     if (!form.payment_method) next.payment_method = 'Payment Method Is Required.';
 
     if (validItemsPreview.length === 0) {
@@ -394,6 +418,8 @@ export default function ExpensesPage() {
         next.items_line = 'Each Line Item Must Have Quantity > 0 And Non-Negative Price/Tax.';
       }
     }
+    if (computedServiceCharge < 0) next.service_charge = 'Service Charge Cannot Be Negative.';
+    if (computedTaxTotal < 0) next.total_tax = 'Tax Cannot Be Negative.';
 
     setFormErrors(next);
     return Object.keys(next).length === 0;
@@ -409,13 +435,17 @@ export default function ExpensesPage() {
         items_name: form.items_name.trim().toLowerCase(),
         category: form.category.toLowerCase(),
         date: form.date,
-        time: form.time,
+        time: form.time.trim(),
         payment_method: form.payment_method.toLowerCase(),
         entry_source: (form.entry_source || 'manual').toLowerCase(),
         currency: form.currency || 'MYR',
         tax_relief_category: form.tax_relief_category || 'none',
         original_total_price: computedOriginalTotal,
+        tax_rate: Number(form.tax_rate || 0),
         total_tax: computedTaxTotal,
+        service_charge_rate: Number(form.service_charge_rate || 0),
+        service_charge: computedServiceCharge,
+        other_charges: computedOtherCharges,
         total_price: computedGrandTotal,
         notes: form.notes.trim().toLowerCase(),
         items_line: validItemsPreview.map((it) => ({
@@ -885,12 +915,32 @@ export default function ExpensesPage() {
                   {formatCurrency(viewExpense.original_total_price, viewExpense.currency)}
                 </span>
               </div>
+              {Number(viewExpense.service_charge || 0) > 0 && (
+                <div className="flex justify-between text-[#475569]">
+                  <span>
+                    Service Charge{Number(viewExpense.service_charge_rate || 0) > 0 ? ` (${viewExpense.service_charge_rate}%)` : ''}
+                  </span>
+                  <span className="tabular-nums font-semibold">
+                    {formatCurrency(viewExpense.service_charge || 0, viewExpense.currency)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-[#475569]">
-                <span>Total Tax</span>
+                <span>
+                  Total Tax{Number(viewExpense.tax_rate || 0) > 0 ? ` (${viewExpense.tax_rate}%)` : ''}
+                </span>
                 <span className="tabular-nums font-semibold">
                   {formatCurrency(viewExpense.total_tax, viewExpense.currency)}
                 </span>
               </div>
+              {Number(viewExpense.other_charges || 0) !== 0 && (
+                <div className="flex justify-between text-[#475569]">
+                  <span>Other Charges / Rounding</span>
+                  <span className="tabular-nums font-semibold">
+                    {formatCurrency(viewExpense.other_charges || 0, viewExpense.currency)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-sm font-bold text-[#0F172A] pt-1">
                 <span>Total Price</span>
                 <span className="tabular-nums">
@@ -1164,7 +1214,7 @@ export default function ExpensesPage() {
             </div>
 
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Time *</label>
+              <label className="block font-semibold text-[#334155] mb-1">Time (Optional)</label>
               <input
                 type="time"
                 step="1"
@@ -1173,9 +1223,8 @@ export default function ExpensesPage() {
                   setForm({ ...form, time: e.target.value });
                   setFormErrors((p) => ({ ...p, time: '' }));
                 }}
-                className={`ledger-input ${formErrors.time ? 'ledger-input-error' : ''}`}
+                className="ledger-input"
               />
-              {formErrors.time && <span className="field-error-text">{formErrors.time}</span>}
             </div>
 
             <div>
@@ -1310,65 +1359,131 @@ export default function ExpensesPage() {
             {formErrors.items_line && <span className="field-error-text">{formErrors.items_line}</span>}
           </div>
 
-          {/* 若无明细行时可手动输入主表金额；有明细行时自动汇总 */}
-          {validItemsPreview.length === 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          {/* 整单汇总与自动税率/服务费/其他费用计算器（无论是否有明细行，均支持自由调整 Tax %、Service Charge % 与 Other Charges） */}
+          <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
-                <label className="block font-semibold text-[#334155] mb-1">Original Total Price ({cur}) *</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.original_total_price}
-                  onChange={(e) => {
-                    setForm({ ...form, original_total_price: e.target.value });
-                    setFormErrors((p) => ({ ...p, original_total_price: '' }));
-                  }}
-                  className={`ledger-input tabular-nums ${formErrors.original_total_price ? 'ledger-input-error' : ''}`}
-                />
-                {formErrors.original_total_price && (
-                  <span className="field-error-text">{formErrors.original_total_price}</span>
+                <label className="block font-semibold text-[#334155] mb-1">
+                  Subtotal ({cur}) {validItemsPreview.length === 0 ? '*' : '(From Items)'}
+                </label>
+                {validItemsPreview.length === 0 ? (
+                  <>
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={form.original_total_price}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const sub = Number(val || 0);
+                        setForm((p) => ({
+                          ...p,
+                          original_total_price: val,
+                          ...(Number(p.tax_rate || 0) > 0
+                            ? { total_tax: ((sub * Number(p.tax_rate)) / 100).toFixed(2) }
+                            : {}),
+                          ...(Number(p.service_charge_rate || 0) > 0
+                            ? { service_charge: ((sub * Number(p.service_charge_rate)) / 100).toFixed(2) }
+                            : {}),
+                        }));
+                        setFormErrors((p) => ({ ...p, original_total_price: '' }));
+                      }}
+                      className={`ledger-input tabular-nums ${formErrors.original_total_price ? 'ledger-input-error' : ''}`}
+                    />
+                    {formErrors.original_total_price && (
+                      <span className="field-error-text">{formErrors.original_total_price}</span>
+                    )}
+                  </>
+                ) : (
+                  <input
+                    type="text"
+                    readOnly
+                    value={formatCurrency(computedOriginalTotal, cur)}
+                    className="ledger-input bg-white/70 dark:bg-[#0F172A] font-semibold tabular-nums"
+                  />
                 )}
               </div>
+
               <div>
-                <label className="block font-semibold text-[#334155] mb-1">Total Tax ({cur})</label>
+                <label className="block font-semibold text-[#334155] mb-1">Service Charge (%)</label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    placeholder="0"
+                    value={form.service_charge_rate}
+                    onChange={(e) => {
+                      const rate = e.target.value;
+                      const amt = rate === '' ? '0' : ((computedOriginalTotal * Number(rate || 0)) / 100).toFixed(2);
+                      setForm((p) => ({ ...p, service_charge_rate: rate, service_charge: amt }));
+                      setFormErrors((p) => ({ ...p, service_charge: '' }));
+                    }}
+                    className={`ledger-input pr-7 tabular-nums text-xs ${formErrors.service_charge ? 'ledger-input-error' : ''}`}
+                    title="Service Charge %"
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#64748B] pointer-events-none">%</span>
+                </div>
+                <div className="text-[10px] text-[#64748B] mt-1 tabular-nums">
+                  = {formatCurrency(computedServiceCharge, cur)}
+                </div>
+                {formErrors.service_charge && <span className="field-error-text">{formErrors.service_charge}</span>}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#334155] mb-1">Tax (%)</label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    placeholder="0"
+                    value={form.tax_rate}
+                    onChange={(e) => {
+                      const rate = e.target.value;
+                      const amt = rate === '' ? '0' : ((computedOriginalTotal * Number(rate || 0)) / 100).toFixed(2);
+                      setForm((p) => ({ ...p, tax_rate: rate, total_tax: amt }));
+                      setFormErrors((p) => ({ ...p, total_tax: '' }));
+                    }}
+                    className={`ledger-input pr-7 tabular-nums text-xs ${formErrors.total_tax ? 'ledger-input-error' : ''}`}
+                    title="Tax %"
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#64748B] pointer-events-none">%</span>
+                </div>
+                <div className="text-[10px] text-[#64748B] mt-1 tabular-nums">
+                  = {formatCurrency(computedTaxTotal, cur)}
+                </div>
+                {formErrors.total_tax && <span className="field-error-text">{formErrors.total_tax}</span>}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#334155] mb-1">Other / Rounding ({cur})</label>
                 <input
                   type="number"
                   step="0.01"
-                  value={form.total_tax}
-                  onChange={(e) => {
-                    setForm({ ...form, total_tax: e.target.value });
-                    setFormErrors((p) => ({ ...p, total_tax: '' }));
-                  }}
-                  className={`ledger-input tabular-nums ${formErrors.total_tax ? 'ledger-input-error' : ''}`}
-                />
-                {formErrors.total_tax && <span className="field-error-text">{formErrors.total_tax}</span>}
-              </div>
-              <div>
-                <label className="block font-semibold text-[#334155] mb-1">Total Price ({cur})</label>
-                <input
-                  type="text"
-                  readOnly
-                  value={formatCurrency(computedGrandTotal, cur)}
-                  className="ledger-input bg-[#F8FAFC] font-bold tabular-nums"
+                  placeholder="0.00"
+                  value={form.other_charges}
+                  onChange={(e) => setForm((p) => ({ ...p, other_charges: e.target.value }))}
+                  className="ledger-input tabular-nums text-xs"
+                  title="Packaging, Delivery, Or Rounding (+/-)"
                 />
               </div>
             </div>
-          ) : (
-            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <div>
-                <span className="text-[#64748B]">Original Total Price: </span>
-                <strong className="tabular-nums">{formatCurrency(computedOriginalTotal, cur)}</strong>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#1E293B] text-xs">
+              <div className="flex flex-wrap gap-3 text-[#64748B]">
+                <span>Subtotal: <strong className="tabular-nums">{formatCurrency(computedOriginalTotal, cur)}</strong></span>
+                <span>Service: <strong className="tabular-nums">{formatCurrency(computedServiceCharge, cur)}</strong></span>
+                <span>Tax: <strong className="tabular-nums">{formatCurrency(computedTaxTotal, cur)}</strong></span>
+                {computedOtherCharges !== 0 && (
+                  <span>Other: <strong className="tabular-nums">{formatCurrency(computedOtherCharges, cur)}</strong></span>
+                )}
               </div>
-              <div>
-                <span className="text-[#64748B]">Total Tax: </span>
-                <strong className="tabular-nums">{formatCurrency(computedTaxTotal, cur)}</strong>
-              </div>
-              <div>
-                <span className="text-[#64748B]">Total Price: </span>
-                <strong className="tabular-nums text-[#0F172A]">{formatCurrency(computedGrandTotal, cur)}</strong>
+              <div className="text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                Total Price: <span className="tabular-nums">{formatCurrency(computedGrandTotal, cur)}</span>
               </div>
             </div>
-          )}
+          </div>
 
           <div>
             <label className="block font-semibold text-[#334155] mb-1">Notes</label>
@@ -1418,7 +1533,11 @@ export default function ExpensesPage() {
             currency: parsed.currency || 'MYR',
             tax_relief_category: parsed.tax_relief_category || 'none',
             original_total_price: String(parsed.original_total_price || parsed.total_price || ''),
+            tax_rate: '',
             total_tax: '0',
+            service_charge_rate: '',
+            service_charge: '',
+            other_charges: '',
             total_price: String(parsed.total_price || ''),
             notes: parsed.notes || '',
             items_line:
