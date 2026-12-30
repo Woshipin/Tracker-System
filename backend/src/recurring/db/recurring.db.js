@@ -8,7 +8,7 @@ const { createExpenseWithItems } = require('../../expenses/db/expenses.db');
 const { createIncomeWithItems } = require('../../income/db/income.db');
 const { convertToMyr } = require('../../fx/services/fx.service');
 const { createNotification } = require('../../notifications/db/notifications.db');
-const { evaluateBudgetPaceAlerts } = require('../../budgets/db/budgets.db');
+const { evaluateBudgetPaceAlerts, upsertBudget, getCurrentPeriodValue } = require('../../budgets/db/budgets.db');
 
 // 1. 计算下一次执行日期（daily / weekly / monthly / yearly）
 function advanceRunDate(dateStr, frequency) {
@@ -50,11 +50,15 @@ function toRuleDto(r) {
     currency: String(r.currency || 'MYR').toUpperCase(),
     payment_method: String(r.payment_method || 'duitnow').toLowerCase(),
     frequency: String(r.frequency || 'monthly').toLowerCase(),
+    start_date: formatPgDate(r.start_date || r.next_run_date),
+    end_date: r.end_date ? formatPgDate(r.end_date) : null,
     next_run_date: formatPgDate(r.next_run_date),
     last_run_date: r.last_run_date ? formatPgDate(r.last_run_date) : null,
     auto_create: Boolean(r.auto_create),
     status: String(r.status || 'active').toLowerCase(),
     tax_relief_category: String(r.tax_relief_category || 'none').toLowerCase(),
+    alert_threshold_pct: Number(r.alert_threshold_pct || 80),
+    is_custom_budget: Boolean(r.is_custom_budget),
     notes: String(r.notes || ''),
     created_at: r.created_at,
     updated_at: r.updated_at || r.created_at,
@@ -63,8 +67,8 @@ function toRuleDto(r) {
   return dto;
 }
 
-// 2. 查询用户全部周期账单规则
-async function listRules(userId, { entryType = '', status = '', frequency = '', search = '' } = {}) {
+// 2. 查询用户全部周期/自动执行规则（支持按模块、是否开启 Auto、状态、频率与 From~To 日期筛选）
+async function listRules(userId, { entryType = '', status = '', autoCreate = '', frequency = '', search = '', dateFrom = '', dateTo = '' } = {}) {
   const params = [userId];
   const conds = ['user_id = $1'];
   if (entryType && entryType !== 'all') {
@@ -75,16 +79,29 @@ async function listRules(userId, { entryType = '', status = '', frequency = '', 
     params.push(status.toLowerCase());
     conds.push(`status = $${params.length}`);
   }
+  if (autoCreate === 'true' || autoCreate === 'auto') {
+    conds.push('auto_create = TRUE AND status = \'active\'');
+  } else if (autoCreate === 'false' || autoCreate === 'manual') {
+    conds.push('(auto_create = FALSE OR status = \'paused\')');
+  }
   if (frequency && frequency !== 'all') {
     params.push(frequency.toLowerCase());
     conds.push(`frequency = $${params.length}`);
   }
+  if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+    params.push(dateFrom);
+    conds.push(`COALESCE(start_date, next_run_date) >= $${params.length}::date`);
+  }
+  if (dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+    params.push(dateTo);
+    conds.push(`COALESCE(start_date, next_run_date) <= $${params.length}::date`);
+  }
   if (search && search.trim()) {
     params.push(`%${search.trim()}%`);
-    conds.push(`(rule_name ILIKE $${params.length} OR category ILIKE $${params.length})`);
+    conds.push(`(rule_name ILIKE $${params.length} OR category ILIKE $${params.length} OR notes ILIKE $${params.length})`);
   }
   const { rows } = await pool.query(
-    `SELECT * FROM recurring_rules WHERE ${conds.join(' AND ')} ORDER BY next_run_date ASC, created_at DESC`,
+    `SELECT * FROM recurring_rules WHERE ${conds.join(' AND ')} ORDER BY auto_create DESC, next_run_date ASC, created_at DESC`,
     params
   );
   return rows.map(toRuleDto);
@@ -99,12 +116,19 @@ async function getRuleById(ruleId, userId) {
 }
 
 async function createRule(userId, data) {
+  const startDate = formatPgDate(data.start_date || data.next_run_date, formatPgDate(new Date()));
+  const nextRunDate = formatPgDate(data.next_run_date || startDate, startDate);
+  const endDate = data.end_date ? formatPgDate(data.end_date) : null;
+  const autoCreate = data.auto_create !== false;
+  const status = data.status ? String(data.status).toLowerCase() : autoCreate ? 'active' : 'paused';
+
   const { rows } = await pool.query(
     `INSERT INTO recurring_rules (
        user_id, rule_name, entry_type, category, amount, currency,
-       payment_method, frequency, next_run_date, auto_create, status, tax_relief_category, notes
+       payment_method, frequency, start_date, end_date, next_run_date,
+       auto_create, status, tax_relief_category, alert_threshold_pct, is_custom_budget, notes
      )
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      RETURNING *`,
     [
       userId,
@@ -115,10 +139,14 @@ async function createRule(userId, data) {
       String(data.currency || 'MYR').toUpperCase(),
       String(data.payment_method || 'duitnow').trim().toLowerCase(),
       String(data.frequency || 'monthly').toLowerCase(),
-      formatPgDate(data.next_run_date),
-      data.auto_create !== false,
-      String(data.status || 'active').toLowerCase(),
+      startDate,
+      endDate,
+      nextRunDate,
+      autoCreate,
+      status,
       String(data.tax_relief_category || 'none').trim().toLowerCase(),
+      Number(data.alert_threshold_pct || 80),
+      Boolean(data.is_custom_budget),
       String(data.notes || '').trim(),
     ]
   );
@@ -126,6 +154,8 @@ async function createRule(userId, data) {
 }
 
 async function updateRule(ruleId, userId, data) {
+  const hasEndDate = Object.prototype.hasOwnProperty.call(data, 'end_date');
+  const nextEndDate = hasEndDate ? (data.end_date ? formatPgDate(data.end_date) : null) : undefined;
   const { rows } = await pool.query(
     `UPDATE recurring_rules
      SET rule_name = COALESCE($1, rule_name),
@@ -135,13 +165,17 @@ async function updateRule(ruleId, userId, data) {
          currency = COALESCE($5, currency),
          payment_method = COALESCE($6, payment_method),
          frequency = COALESCE($7, frequency),
-         next_run_date = COALESCE($8, next_run_date),
-         auto_create = COALESCE($9, auto_create),
-         status = COALESCE($10, status),
-         tax_relief_category = COALESCE($11, tax_relief_category),
-         notes = COALESCE($12, notes),
+         start_date = COALESCE($8, start_date),
+         end_date = CASE WHEN $9::boolean THEN $10::date ELSE end_date END,
+         next_run_date = COALESCE($11, next_run_date),
+         auto_create = COALESCE($12, auto_create),
+         status = COALESCE($13, status),
+         tax_relief_category = COALESCE($14, tax_relief_category),
+         alert_threshold_pct = COALESCE($15, alert_threshold_pct),
+         is_custom_budget = COALESCE($16, is_custom_budget),
+         notes = COALESCE($17, notes),
          updated_at = NOW()
-     WHERE id = $13 AND user_id = $14
+     WHERE id = $18 AND user_id = $19
      RETURNING *`,
     [
       data.rule_name ? String(data.rule_name).trim().toLowerCase() : null,
@@ -151,10 +185,15 @@ async function updateRule(ruleId, userId, data) {
       data.currency ? String(data.currency).toUpperCase() : null,
       data.payment_method ? String(data.payment_method).toLowerCase() : null,
       data.frequency ? String(data.frequency).toLowerCase() : null,
+      data.start_date ? formatPgDate(data.start_date) : null,
+      hasEndDate,
+      nextEndDate ?? null,
       data.next_run_date ? formatPgDate(data.next_run_date) : null,
       data.auto_create !== undefined ? Boolean(data.auto_create) : null,
       data.status ? String(data.status).toLowerCase() : null,
       data.tax_relief_category ? String(data.tax_relief_category).trim().toLowerCase() : null,
+      data.alert_threshold_pct !== undefined ? Number(data.alert_threshold_pct) : null,
+      data.is_custom_budget !== undefined ? Boolean(data.is_custom_budget) : null,
       data.notes ?? null,
       ruleId,
       userId,
@@ -232,7 +271,18 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
   const fx = await convertToMyr(rule.amount, rule.currency);
   let createdRecord = null;
 
-  if (rule.entry_type === 'income') {
+  if (rule.entry_type === 'budget') {
+    const periodType = rule.frequency === 'daily' ? 'daily' : rule.frequency === 'yearly' ? 'yearly' : 'monthly';
+    createdRecord = await upsertBudget(rule.user_id, {
+      category: rule.category,
+      period_type: periodType,
+      budget_month: getCurrentPeriodValue(periodType),
+      monthly_limit: rule.amount,
+      alert_threshold_pct: rule.alert_threshold_pct || 80,
+      is_custom_override: Boolean(rule.is_custom_budget),
+      notes: rule.notes || `auto-generated from auto budget (${rule.frequency})`,
+    });
+  } else if (rule.entry_type === 'income') {
     createdRecord = await createIncomeWithItems(rule.user_id, {
       income_name: rule.rule_name,
       category: rule.category,
@@ -294,12 +344,17 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
     nextDate = formatPgDate(updatedRow?.next_run_date);
   } else {
     nextDate = advanceRunDate(rule.next_run_date || runDate, rule.frequency);
+    const expired = Boolean(rule.end_date && nextDate > rule.end_date);
     const { rows } = await pool.query(
       `UPDATE recurring_rules
-       SET last_run_date = $1, next_run_date = $2, updated_at = NOW()
-       WHERE id = $3
+       SET last_run_date = $1,
+           next_run_date = $2,
+           status = CASE WHEN $3::boolean THEN 'paused' ELSE status END,
+           auto_create = CASE WHEN $3::boolean THEN FALSE ELSE auto_create END,
+           updated_at = NOW()
+       WHERE id = $4
        RETURNING *`,
-      [runDate, nextDate, rule.id]
+      [runDate, nextDate, expired, rule.id]
     );
     updatedRow = rows[0];
   }
@@ -307,7 +362,7 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
   await createNotification({
     userId: rule.user_id,
     type: 'recurring_bill',
-    title: `Recurring ${rule.entry_type === 'income' ? 'Income' : 'Bill'} Logged: ${rule.rule_name}`,
+    title: `Auto ${rule.entry_type === 'income' ? 'Income' : rule.entry_type === 'budget' ? 'Budget' : 'Expense'} Logged: ${rule.rule_name}`,
     message: `Automatically recorded ${rule.currency} ${Number(rule.amount).toFixed(2)} (${rule.frequency}). Next run scheduled on ${nextDate}.`,
     relatedEntityType: rule.entry_type,
     relatedEntityId: createdRecord.id,
@@ -316,11 +371,15 @@ async function executeRuleNow(rule, { alreadyAdvanced = false } = {}) {
   return { rule: toRuleDto(updatedRow), createdRecord };
 }
 
-// 5. 批量执行到期规则（采用 FOR UPDATE SKIP LOCKED 行锁防并发重复入账）
+// 5. 批量执行到期规则（校验 start_date 与 end_date，采用 FOR UPDATE SKIP LOCKED 行锁防并发重复入账）
 async function processDueRecurringRules(userId = null) {
   const today = formatPgDate(new Date());
   const params = [today];
-  let sql = `SELECT id FROM recurring_rules WHERE status = 'active' AND auto_create = TRUE AND next_run_date <= $1::date`;
+  let sql = `SELECT id FROM recurring_rules
+             WHERE status = 'active' AND auto_create = TRUE
+               AND COALESCE(start_date, next_run_date) <= $1::date
+               AND (end_date IS NULL OR next_run_date <= end_date)
+               AND next_run_date <= $1::date`;
   if (userId) {
     params.push(userId);
     sql += ` AND user_id = $2`;
@@ -337,17 +396,27 @@ async function processDueRecurringRules(userId = null) {
       await client.query('BEGIN');
       const lockRes = await client.query(
         `SELECT * FROM recurring_rules
-         WHERE id = $1 AND status = 'active' AND auto_create = TRUE AND next_run_date <= $2::date
+         WHERE id = $1 AND status = 'active' AND auto_create = TRUE
+           AND COALESCE(start_date, next_run_date) <= $2::date
+           AND (end_date IS NULL OR next_run_date <= end_date)
+           AND next_run_date <= $2::date
          FOR UPDATE SKIP LOCKED`,
         [item.id, today]
       );
       if (lockRes.rows[0]) {
         lockedRule = toRuleDto(lockRes.rows[0]);
-        // 先推进下次执行日期，确保并发请求绝不会二次触发同一周期
+        // 先推进下次执行日期，若超出 end_date 自动暂停，确保并发请求绝不会二次触发同一周期
         const nextDate = advanceRunDate(lockedRule.next_run_date || today, lockedRule.frequency);
+        const expired = Boolean(lockedRule.end_date && nextDate > lockedRule.end_date);
         await client.query(
-          'UPDATE recurring_rules SET last_run_date = $1, next_run_date = $2, updated_at = NOW() WHERE id = $3',
-          [today, nextDate, lockedRule.id]
+          `UPDATE recurring_rules
+           SET last_run_date = $1,
+               next_run_date = $2,
+               status = CASE WHEN $3::boolean THEN 'paused' ELSE status END,
+               auto_create = CASE WHEN $3::boolean THEN FALSE ELSE auto_create END,
+               updated_at = NOW()
+           WHERE id = $4`,
+          [today, nextDate, expired, lockedRule.id]
         );
       }
       await client.query('COMMIT');

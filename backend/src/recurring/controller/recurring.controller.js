@@ -13,8 +13,11 @@ async function list(req, res) {
       recurringDb.listRules(req.user.id, {
         entryType: req.query.entry_type || 'all',
         status: req.query.status || 'all',
+        autoCreate: req.query.auto_create || '',
         frequency: req.query.frequency || 'all',
         search: req.query.search || '',
+        dateFrom: req.query.start_date || req.query.date_from || '',
+        dateTo: req.query.end_date || req.query.date_to || '',
       }),
       recurringDb.detectRecurringCandidates(req.user.id),
     ]);

@@ -34,7 +34,11 @@ async function runRecurringMigration() {
 
     await client.query(`
       ALTER TABLE recurring_rules
-      ADD COLUMN IF NOT EXISTS tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none';
+      ADD COLUMN IF NOT EXISTS tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      ADD COLUMN IF NOT EXISTS end_date DATE,
+      ADD COLUMN IF NOT EXISTS alert_threshold_pct INTEGER NOT NULL DEFAULT 80,
+      ADD COLUMN IF NOT EXISTS is_custom_budget BOOLEAN NOT NULL DEFAULT FALSE;
     `);
 
     await client.query('CREATE INDEX IF NOT EXISTS idx_recurring_user_status ON recurring_rules(user_id, status, next_run_date ASC);');

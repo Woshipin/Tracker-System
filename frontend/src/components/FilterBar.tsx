@@ -60,14 +60,11 @@ export function FilterBar({
   bottomLeftSlot,
   rightSlot,
 }: FilterBarProps) {
-  const currentYear = new Date().getFullYear();
-  const years = Array.from({ length: 11 }, (_, i) => currentYear + i);
-
   const actionButtons = bottomLeftSlot || rightSlot;
 
   return (
     <div className="ledger-card p-3.5 sm:p-4 space-y-3">
-      {/* 1. 筛选输入行（满行自动换行，完全适配所有尺寸手机与桌面端） */}
+      {/* 1. 筛选输入行（统一使用 From ~ To 日期区间，满行自动换行，适配所有尺寸手机与桌面端） */}
       <div className="flex flex-wrap items-center gap-2.5">
         {onSearchChange && (
           <div className="relative flex-1 min-w-[200px] sm:max-w-[280px]">
@@ -80,39 +77,6 @@ export function FilterBar({
               className="ledger-input pl-9 py-2 text-xs"
             />
           </div>
-        )}
-
-        {(onYearChange || onMonthChange) && (
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {onYearChange && (
-              <select
-                value={year || ''}
-                onChange={(e) => onYearChange(e.target.value)}
-                className="ledger-input w-full sm:w-auto min-w-[115px] py-2 text-xs"
-              >
-                <option value="">All Years</option>
-                {years.map((y) => (
-                  <option key={y} value={String(y)}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {onMonthChange && (
-              <input
-                type="month"
-                value={month || ''}
-                onChange={(e) => onMonthChange(e.target.value)}
-                title="Filter By Month"
-                className="ledger-input w-full sm:w-auto min-w-[145px] py-2 text-xs"
-              />
-            )}
-          </div>
-        )}
-
-        {(onYearChange || onMonthChange) && (onStartDateChange || onEndDateChange) && (
-          <div className="hidden sm:block h-6 w-px bg-[#E2E8F0] dark:bg-[#334155] mx-1" aria-hidden="true" />
         )}
 
         {(onStartDateChange || onEndDateChange) && (

@@ -65,7 +65,6 @@ const WORKSPACE_NAV: NavItem[] = [
   { href: '/expenses', label: 'Expense Tracker', pageKey: 'expenses', icon: Receipt },
   { href: '/income', label: 'Income Records', pageKey: 'income', icon: Wallet },
   { href: '/budgets', label: 'Budgets & Alerts', pageKey: 'budgets', icon: Target },
-  { href: '/recurring', label: 'Recurring Bills', pageKey: 'recurring', icon: Repeat },
   { href: '/splits', label: 'Friend Splits & Tags', pageKey: 'splits', icon: Users },
   { href: '/groups', label: 'Group Trips', pageKey: 'groups', icon: Plane },
   { href: '/friends', label: 'Friend Records', pageKey: 'friends', icon: UserPlus },
@@ -77,6 +76,10 @@ const WORKSPACE_NAV: NavItem[] = [
     icon: Bell,
     isReminder: true,
   },
+];
+
+// 1a. 账单与个人账户独立分组（与 Workspace 之间用水平线分隔，逻辑更清晰）
+const ACCOUNT_BILLING_NAV: NavItem[] = [
   { href: '/billing', label: 'My Subscription Plans', pageKey: 'billing', icon: Layers },
   { href: '/payment-cards', label: 'My Payment Cards', pageKey: 'payment_cards', icon: CreditCard },
   { href: '/transactions', label: 'Transactions', pageKey: 'transactions', icon: ReceiptText },
@@ -466,6 +469,64 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
               </div>
             </div>
 
+            {/* 独立水平分隔的 Billing & Account 分组 */}
+            <div className="space-y-0.5 pt-2 border-t border-[#E5E7EB]/80 dark:border-[#1E293B]">
+              {!collapsed && (
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  Billing &amp; Account
+                </div>
+              )}
+              {ACCOUNT_BILLING_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                const allowed = canAccessPage(item.pageKey);
+                if (!allowed) {
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      onClick={() =>
+                        showError(
+                          'Page Access Restricted',
+                          `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                        )
+                      }
+                      title={`${item.label} (Locked)`}
+                      className={`w-full flex items-center ${
+                        collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                      } py-2 rounded-lg text-[13px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        {!collapsed && <span className="break-words text-left">{item.label}</span>}
+                      </span>
+                      {!collapsed && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                }
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    prefetch={false}
+                    title={item.label}
+                    className={`flex items-center ${
+                      collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                    } py-2 rounded-lg text-[13px] font-medium transition ${getNavItemClasses(
+                      item,
+                      active
+                    )}`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!collapsed && <span className="break-words">{item.label}</span>}
+                    </span>
+                    {!collapsed && renderCountBadge(item, active)}
+                  </Link>
+                );
+              })}
+            </div>
+
             {visibleAdminItems.length > 0 && (
               <div className="space-y-0.5 pt-2 border-t border-[#E5E7EB]/80">
                 {!collapsed && (
@@ -805,6 +866,57 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                       </div>
                     )}
                   </div>
+                </div>
+
+                {/* 移动端独立水平分隔的 Billing & Account 分组 */}
+                <div className="space-y-0.5 pt-2.5 border-t border-[#E5E7EB] dark:border-[#1E293B]">
+                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Billing &amp; Account
+                  </div>
+                  {ACCOUNT_BILLING_NAV.map((item) => {
+                    const Icon = item.icon;
+                    const active = pathname === item.href;
+                    const allowed = canAccessPage(item.pageKey);
+                    if (!allowed) {
+                      return (
+                        <button
+                          key={item.href}
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            showError(
+                              'Page Access Restricted',
+                              `${item.label} Is Not Included In Your Current Plan (${currentPlanLabel}) Or Role.`
+                            );
+                          }}
+                          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#94A3B8] hover:bg-[#F1F5F9]/70 transition"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="text-left break-words">{item.label}</span>
+                          </span>
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      );
+                    }
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={`flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium ${getNavItemClasses(
+                          item,
+                          active
+                        )}`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span>{item.label}</span>
+                        </span>
+                        {renderCountBadge(item, active)}
+                      </Link>
+                    );
+                  })}
                 </div>
 
                 {visibleAdminItems.length > 0 && (

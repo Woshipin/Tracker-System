@@ -29,6 +29,7 @@ async function runBudgetsMigration() {
 
     await client.query(`
       ALTER TABLE budgets ADD COLUMN IF NOT EXISTS period_type VARCHAR(20) NOT NULL DEFAULT 'monthly';
+      ALTER TABLE budgets ADD COLUMN IF NOT EXISTS is_custom_override BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE budgets ALTER COLUMN budget_month TYPE VARCHAR(10);
       ALTER TABLE budgets DROP CONSTRAINT IF EXISTS budgets_user_id_category_budget_month_key;
       DO $$

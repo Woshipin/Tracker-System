@@ -11,7 +11,9 @@ async function list(req, res) {
   try {
     const periodType = String(req.query.period_type || 'all').trim();
     const month = String(req.query.month || '').trim();
-    const data = await budgetsDb.listBudgetsWithProgress(req.user.id, { periodType, month });
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    const data = await budgetsDb.listBudgetsWithProgress(req.user.id, { periodType, month, startDate, endDate });
     return res.json(data);
   } catch (err) {
     return sendSafeError(res, err);

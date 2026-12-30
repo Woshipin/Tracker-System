@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Flame,
+  Repeat,
+  RotateCcw,
   TrendingUp,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
@@ -23,6 +25,7 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { Modal } from '@/components/Modal';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
+import { AutoScheduleModal } from '@/components/AutoScheduleModal';
 
 const DEFAULT_CATEGORIES = [
   'all',
@@ -49,6 +52,7 @@ interface BudgetItem {
   budget_month: string;
   monthly_limit: number;
   alert_threshold_pct: number;
+  is_custom_override?: boolean;
   notes: string;
   spent_amount: number;
   remaining_amount: number;
@@ -77,9 +81,11 @@ export default function BudgetsPage() {
   const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
-  // 1. 筛选与字典状态
+  // 1. 筛选与字典状态（统一采用 From ~ To 日期区间 + 周期类型筛选）
   const [periodFilter, setPeriodFilter] = useState<'all' | PeriodType>('all');
-  const [periodValue, setPeriodValue] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [summary, setSummary] = useState({
@@ -88,6 +94,8 @@ export default function BudgetsPage() {
     total_remaining: 0,
     overall_used_pct: 0,
     alerts_count: 0,
+    total_income: 0,
+    income_remaining_for_budget: 0,
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -103,6 +111,7 @@ export default function BudgetsPage() {
     budget_month: getDefaultPeriodValue('monthly'),
     monthly_limit: '',
     alert_threshold_pct: '80',
+    is_custom_override: false,
     notes: '',
   });
   const [deleteTarget, setDeleteTarget] = useState<BudgetItem | null>(null);
@@ -130,13 +139,12 @@ export default function BudgetsPage() {
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
-        if (periodFilter !== 'all') {
-          qs.set('period_type', periodFilter);
-          if (periodValue) qs.set('month', periodValue);
-        }
+        if (periodFilter !== 'all') qs.set('period_type', periodFilter);
+        if (fromDate) qs.set('start_date', fromDate);
+        if (toDate) qs.set('end_date', toDate);
         const res = await apiRequest<any>(`/budgets?${qs.toString()}`);
         setBudgets(res.budgets || []);
-        if (res.summary) setSummary(res.summary);
+        if (res.summary) setSummary((prev) => ({ ...prev, ...res.summary }));
         await refreshNotificationCount();
         if (showToast) showSuccess('Budgets Refreshed', 'Live Budget Progress & Alerts Synced.');
       } catch (err: any) {
@@ -146,7 +154,7 @@ export default function BudgetsPage() {
         setRefreshing(false);
       }
     },
-    [periodFilter, periodValue, canAccessPage, showError, showSuccess]
+    [periodFilter, fromDate, toDate, canAccessPage, showError, showSuccess, refreshNotificationCount]
   );
 
   useEffect(() => {
@@ -161,9 +169,10 @@ export default function BudgetsPage() {
     setForm({
       category: categories.includes('dining') ? 'dining' : categories[0] || 'all',
       period_type: pType,
-      budget_month: periodValue || getDefaultPeriodValue(pType),
+      budget_month: getDefaultPeriodValue(pType),
       monthly_limit: '',
       alert_threshold_pct: '80',
+      is_custom_override: false,
       notes: '',
     });
     setModalOpen(true);
@@ -178,24 +187,34 @@ export default function BudgetsPage() {
       budget_month: b.budget_month,
       monthly_limit: String(b.monthly_limit),
       alert_threshold_pct: String(b.alert_threshold_pct),
+      is_custom_override: Boolean(b.is_custom_override),
       notes: b.notes || '',
     });
     setModalOpen(true);
   };
 
-  // 6. 校验并保存预算
+  // 6. 校验并保存预算（默认限制不能超过总收入，勾选 Custom Budget Override 可突破上限）
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     const errs: Record<string, string> = {};
     if (!form.category) errs.category = 'Category Is Required.';
     if (!form.budget_month) errs.budget_month = 'Period Is Required.';
-    if (!form.monthly_limit || Number(form.monthly_limit) <= 0) {
+    const numLimit = Number(form.monthly_limit);
+    if (!form.monthly_limit || numLimit <= 0) {
       errs.monthly_limit = 'Budget Limit Must Be Greater Than 0.';
     }
     const pct = Number(form.alert_threshold_pct);
     if (!Number.isFinite(pct) || pct < 10 || pct > 100) {
       errs.alert_threshold_pct = 'Alert Threshold Must Be Between 10% And 100%.';
+    }
+    if (!form.is_custom_override && summary.total_income > 0) {
+      const otherSum = budgets
+        .filter((b) => b.id !== editingId && b.period_type === form.period_type && b.budget_month === form.budget_month && b.category !== form.category)
+        .reduce((s, b) => s + Number(b.monthly_limit || 0), 0);
+      if (otherSum + numLimit > summary.total_income + 0.001) {
+        errs.monthly_limit = `Exceeds Total Income (${formatCurrency(summary.total_income, 'MYR')}). Turn on "Custom Budget Mode" below to set a higher limit.`;
+      }
     }
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -206,8 +225,9 @@ export default function BudgetsPage() {
         category: form.category,
         period_type: form.period_type,
         budget_month: form.budget_month,
-        monthly_limit: Number(form.monthly_limit),
+        monthly_limit: numLimit,
         alert_threshold_pct: pct,
+        is_custom_override: form.is_custom_override,
         notes: form.notes.trim(),
       };
       const res = await withMinDelay(
@@ -251,54 +271,52 @@ export default function BudgetsPage() {
       requiredPageKey="budgets"
     >
       <div className="space-y-5">
-        {/* 顶部工具栏与周期筛选 */}
+        {/* 顶部工具栏：统一 From ~ To 日期筛选 + Auto Budget + Set Budget Limit */}
         <div className="ledger-card p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <label className="text-xs font-semibold text-[#334155]">Period:</label>
             <select
               value={periodFilter}
-              onChange={(e) => {
-                const next = e.target.value as 'all' | PeriodType;
-                setPeriodFilter(next);
-                setPeriodValue(next === 'all' ? '' : getDefaultPeriodValue(next));
-              }}
+              onChange={(e) => setPeriodFilter(e.target.value as 'all' | PeriodType)}
               className="ledger-input py-1.5 text-xs w-36"
             >
-              <option value="all">All Periods</option>
-              <option value="daily">Daily</option>
-              <option value="monthly">Monthly</option>
-              <option value="yearly">Yearly</option>
+              <option value="all">Period: All</option>
+              <option value="daily">Period: Daily</option>
+              <option value="monthly">Period: Monthly</option>
+              <option value="yearly">Period: Yearly</option>
             </select>
 
-            {periodFilter === 'daily' && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-[#64748B]">From</span>
               <input
                 type="date"
-                value={periodValue}
-                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('daily'))}
-                className="ledger-input py-1.5 text-xs w-40"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="ledger-input py-1.5 text-xs"
               />
-            )}
-            {periodFilter === 'monthly' && (
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-[#64748B]">To</span>
               <input
-                type="month"
-                value={periodValue}
-                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('monthly'))}
-                className="ledger-input py-1.5 text-xs w-44"
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="ledger-input py-1.5 text-xs"
               />
-            )}
-            {periodFilter === 'yearly' && (
-              <select
-                value={periodValue}
-                onChange={(e) => setPeriodValue(e.target.value || getDefaultPeriodValue('yearly'))}
-                className="ledger-input py-1.5 text-xs w-32"
-              >
-                {YEARS.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodFilter('all');
+                setFromDate('');
+                setToDate('');
+              }}
+              className="btn-secondary py-2 px-3 text-xs"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
 
             <button
               type="button"
@@ -311,10 +329,33 @@ export default function BudgetsPage() {
             </button>
           </div>
 
-          <button type="button" onClick={openAdd} className="btn-primary py-2 px-4 text-xs">
-            <Plus className="w-4 h-4" />
-            <span>Set Budget Limit</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoModalOpen(true)}
+              className="btn-secondary py-2 px-3.5 text-xs"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span>Set Auto Budget</span>
+            </button>
+            <button type="button" onClick={openAdd} className="btn-primary py-2 px-4 text-xs">
+              <Plus className="w-4 h-4" />
+              <span>Set Budget Limit</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 总收入上限提示条 */}
+        <div className="ledger-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[#334155] dark:text-[#CBD5E1]">
+            Total Recorded Income:{' '}
+            <strong className="text-emerald-600 dark:text-emerald-400">{formatCurrency(summary.total_income, 'MYR')}</strong>
+            {' · '}Available Budget Headroom:{' '}
+            <strong className="text-[#0F172A] dark:text-[#F8FAFC]">{formatCurrency(summary.income_remaining_for_budget, 'MYR')}</strong>
+          </span>
+          <span className="text-[11px] text-[#64748B]">
+            Default budgets stay within Total Income; enable Custom Budget Mode to exceed it.
+          </span>
         </div>
 
         {/* 汇总 KPI 卡片 */}
@@ -666,6 +707,25 @@ export default function BudgetsPage() {
             </div>
           </div>
 
+          {/* Custom Budget Override 开关：允许用户显式超过总收入上限 */}
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1.5">
+            <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-amber-800 dark:text-amber-300">
+              <input
+                type="checkbox"
+                checked={form.is_custom_override}
+                onChange={(e) => {
+                  setForm({ ...form, is_custom_override: e.target.checked });
+                  setFormErrors((p) => ({ ...p, monthly_limit: '' }));
+                }}
+                className="w-4 h-4 accent-amber-600 rounded"
+              />
+              <span>Custom Budget Mode (Allow Exceeding Total Income)</span>
+            </label>
+            <p className="text-[11px] text-amber-700/90 dark:text-amber-300/80">
+              Current Total Income: {formatCurrency(summary.total_income, 'MYR')}. Leave unchecked to cap total budgets within your income.
+            </p>
+          </div>
+
           <div className="flex justify-end gap-2 pt-2 border-t border-[#E5E7EB]">
             <button type="button" onClick={() => setModalOpen(false)} className="btn-secondary text-xs py-2">
               Cancel
@@ -676,6 +736,15 @@ export default function BudgetsPage() {
           </div>
         </form>
       </Modal>
+
+      <AutoScheduleModal
+        open={autoModalOpen}
+        onClose={() => setAutoModalOpen(false)}
+        moduleType="budget"
+        totalIncome={summary.total_income}
+        allocatedBudget={summary.total_budget}
+        onChanged={() => loadBudgets(false)}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}

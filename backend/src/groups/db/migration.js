@@ -70,6 +70,24 @@ async function runGroupsMigration() {
       );
     `);
 
+    await client.query(`
+      ALTER TABLE trip_groups
+      ADD COLUMN IF NOT EXISTS total_budget NUMERIC(12, 2) NOT NULL DEFAULT 0;
+    `);
+
+    await client.query(`
+      ALTER TABLE trip_group_expenses
+      ADD COLUMN IF NOT EXISTS expense_end_date DATE,
+      ADD COLUMN IF NOT EXISTS split_mode VARCHAR(20) NOT NULL DEFAULT 'equal',
+      ADD COLUMN IF NOT EXISTS custom_splits JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS paid_member_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `);
+
+    await client.query(`
+      ALTER TABLE trip_settlements
+      ADD COLUMN IF NOT EXISTS expense_id UUID REFERENCES trip_group_expenses(id) ON DELETE CASCADE;
+    `);
+
     await client.query('CREATE INDEX IF NOT EXISTS idx_trip_groups_user ON trip_groups(user_id, created_at DESC);');
     await client.query('CREATE INDEX IF NOT EXISTS idx_trip_members_group ON trip_group_members(group_id);');
     await client.query('CREATE INDEX IF NOT EXISTS idx_trip_expenses_group ON trip_group_expenses(group_id, expense_date DESC);');

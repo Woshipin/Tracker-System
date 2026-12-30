@@ -4,8 +4,43 @@
 
 const groupsDb = require('../db/groups.db');
 const { insertAuditLog } = require('../../audit/db/audit.db');
+const { createNotification } = require('../../notifications/db/notifications.db');
 const { cacheDelPrefix } = require('../../config/cache');
 const { sendSafeError } = require('../../middleware/security');
+
+// 旅程消费分账通知：同时通知发起人自己与被分摊的已注册好友（好友端仅作通知，无 Mark Paid 按钮）
+async function notifyTripExpenseParticipants(group, expId, actorUser, actionLabel = 'added') {
+  if (!group) return;
+  const targetExp = (group.expenses || []).find((e) => e.id === expId);
+  if (!targetExp) return;
+  const statuses = Array.isArray(targetExp.member_payment_statuses) ? targetExp.member_payment_statuses : [];
+  const nonPayers = statuses.filter((p) => !p.is_payer && Number(p.share_amount || 0) > 0);
+  if (nonPayers.length === 0) return;
+
+  const namesList = nonPayers.map((p) => p.member_name).join(', ');
+  await createNotification({
+    userId: actorUser.id,
+    type: 'trip_split_created',
+    title: `Trip Expense Split ${actionLabel === 'updated' ? 'Updated' : 'Assigned'}: ${targetExp.title}`,
+    message: `Trip "${group.group_name}": ${targetExp.currency} ${Number(targetExp.amount).toFixed(2)} for "${targetExp.title}" split with ${namesList}.`,
+    relatedId: targetExp.id,
+  });
+
+  const memberById = new Map((group.members || []).map((m) => [m.id, m]));
+  for (const p of nonPayers) {
+    const memberObj = memberById.get(p.member_id);
+    const friendUserId = await groupsDb.resolveTripMemberUserId(memberObj);
+    if (friendUserId && friendUserId !== actorUser.id) {
+      await createNotification({
+        userId: friendUserId,
+        type: 'trip_split_assigned',
+        title: `Trip Split Assigned By ${actorUser.fullName}`,
+        message: `${actorUser.fullName} ${actionLabel === 'updated' ? 'updated' : 'assigned'} your share of ${targetExp.currency} ${Number(p.share_amount).toFixed(2)} for "${targetExp.title}" in trip "${group.group_name}". Please pay ${targetExp.paid_by_name || actorUser.fullName} so they can mark it as paid.`,
+        relatedId: targetExp.id,
+      });
+    }
+  }
+}
 
 async function list(req, res) {
   try {
@@ -124,6 +159,7 @@ async function addExpense(req, res) {
     const exp = await groupsDb.addGroupExpense(req.params.id, req.user.id, req.validatedBody || req.body);
     if (!exp) return res.status(404).json({ error: 'Trip Group Not Found.' });
     const group = await groupsDb.getGroupById(req.params.id, req.user.id);
+    await notifyTripExpenseParticipants(group, exp.id, req.user, 'added');
     await insertAuditLog({
       actorUserId: req.user.id,
       actor: `${req.user.fullName} (${req.user.email})`,
@@ -134,6 +170,76 @@ async function addExpense(req, res) {
       details: `Added shared expense ${exp.currency} ${Number(exp.amount).toFixed(2)} (MYR ${Number(exp.base_amount_myr).toFixed(2)}) in group ${group.group_name}.`,
     });
     return res.status(201).json({ message: 'Shared Expense Added & Debts Simplified.', expense: exp, group });
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
+async function updateExpense(req, res) {
+  try {
+    const exp = await groupsDb.updateGroupExpense(
+      req.params.id,
+      req.user.id,
+      req.params.expenseId,
+      req.validatedBody || req.body
+    );
+    if (!exp) return res.status(404).json({ error: 'Group Expense Not Found.' });
+    const group = await groupsDb.getGroupById(req.params.id, req.user.id);
+    await notifyTripExpenseParticipants(group, exp.id, req.user, 'updated');
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Group Trips',
+      action: 'Updated Expense',
+      target: exp.title,
+      details: `Updated shared expense ${exp.currency} ${Number(exp.amount).toFixed(2)} in group ${group.group_name}.`,
+    });
+    return res.json({ message: 'Shared Expense Updated Successfully.', expense: exp, group });
+  } catch (err) {
+    return sendSafeError(res, err);
+  }
+}
+
+async function markExpenseMemberPaid(req, res) {
+  try {
+    const memberId = String(req.body?.member_id || '').trim();
+    if (!memberId) {
+      return res.status(400).json({ error: 'Please select which member has paid.' });
+    }
+    const result = await groupsDb.markGroupExpenseMemberPaid(
+      req.params.id,
+      req.user.id,
+      req.params.expenseId,
+      memberId
+    );
+    if (!result) return res.status(404).json({ error: 'Group Expense Not Found.' });
+    const group = await groupsDb.getGroupById(req.params.id, req.user.id);
+
+    const friendUserId = await groupsDb.resolveTripMemberUserId(result.member);
+    if (friendUserId && friendUserId !== req.user.id) {
+      await createNotification({
+        userId: friendUserId,
+        type: 'trip_split_paid',
+        title: `Trip Expense Marked Paid: ${result.expense.title}`,
+        message: `${req.user.fullName} confirmed your payment for "${result.expense.title}" in trip "${group.group_name}".`,
+        relatedId: result.expense.id,
+      });
+    }
+
+    await insertAuditLog({
+      actorUserId: req.user.id,
+      actor: `${req.user.fullName} (${req.user.email})`,
+      role: req.user.role,
+      module: 'Group Trips',
+      action: 'Marked Member Paid',
+      target: result.expense.title,
+      details: `Marked ${result.member?.member_name || memberId} as paid for "${result.expense.title}".`,
+    });
+    return res.json({
+      message: `Marked ${result.member?.member_name || 'Member'} as paid.`,
+      group,
+    });
   } catch (err) {
     return sendSafeError(res, err);
   }
@@ -180,6 +286,8 @@ module.exports = {
   updateMember,
   removeMember,
   addExpense,
+  updateExpense,
+  markExpenseMemberPaid,
   removeExpense,
   settle,
 };

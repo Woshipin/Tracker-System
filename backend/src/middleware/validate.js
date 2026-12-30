@@ -67,21 +67,26 @@ const budgetUpsertSchema = z.object({
     .optional(),
   monthly_limit: z.coerce.number().positive('Budget Limit Must Be Greater Than 0.'),
   alert_threshold_pct: z.coerce.number().min(10).max(100).default(80),
+  is_custom_override: z.boolean().optional().default(false),
   notes: z.string().max(300).optional().default(''),
 });
 
 const recurringUpsertSchema = z.object({
   rule_name: z.string().trim().min(1, 'Rule Name Is Required.').max(180),
-  entry_type: z.enum(['expense', 'income']).default('expense'),
+  entry_type: z.enum(['expense', 'income', 'budget']).default('expense'),
   category: z.string().trim().min(1, 'Category Is Required.').max(60),
   amount: z.coerce.number().positive('Amount Must Be Greater Than 0.'),
   currency: currencyField.optional(),
   payment_method: z.string().trim().max(60).optional().default('duitnow'),
   tax_relief_category: z.string().trim().max(60).optional().default('none'),
   frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
-  next_run_date: isoDateField,
+  start_date: isoDateField.optional(),
+  end_date: z.union([isoDateField, z.literal(''), z.null()]).optional(),
+  next_run_date: isoDateField.optional(),
   auto_create: z.boolean().optional().default(true),
   status: z.enum(['active', 'paused']).optional().default('active'),
+  alert_threshold_pct: z.coerce.number().min(10).max(100).optional().default(80),
+  is_custom_budget: z.boolean().optional().default(false),
   notes: z.string().max(300).optional().default(''),
 });
 
@@ -89,8 +94,9 @@ const tripGroupSchema = z.object({
   group_name: z.string().trim().min(1, 'Group Name Is Required.').max(160),
   description: z.string().max(400).optional().default(''),
   currency: currencyField.optional(),
+  total_budget: z.coerce.number().min(0).optional().default(0),
   trip_start_date: isoDateField.optional(),
-  trip_end_date: isoDateField.optional(),
+  trip_end_date: z.union([isoDateField, z.literal(''), z.null()]).optional(),
   members: z
     .array(
       z.object({
@@ -110,6 +116,9 @@ const tripExpenseSchema = z.object({
   amount: z.coerce.number().positive('Amount Must Be Greater Than 0.'),
   currency: currencyField.optional(),
   expense_date: isoDateField.optional(),
+  expense_end_date: z.union([isoDateField, z.literal(''), z.null()]).optional(),
+  split_mode: z.enum(['equal', 'custom']).optional().default('equal'),
+  custom_splits: z.record(z.string(), z.coerce.number().min(0)).optional().default({}),
   split_member_ids: z.array(uuidField).min(1, 'Select At Least One Member To Split With.'),
   notes: z.string().max(300).optional().default(''),
 });

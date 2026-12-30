@@ -64,18 +64,26 @@ export default function DashboardPage() {
     ? { borderRadius: '10px', border: '1px solid #334155', backgroundColor: '#0F172A', color: '#F8FAFC', fontSize: '12px' }
     : { borderRadius: '10px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: '12px' };
 
-  // 1. 筛选与分页状态（默认展示当前月份，支持多选 Expense Category）
-  const currentMonthStr = useMemo(() => {
+  // 1. 筛选与分页状态（默认展示当前月份的 From ~ To 区间，支持多选 Expense Category）
+  const defaultDateRange = useMemo(() => {
     const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const lastDay = new Date(y, m, 0).getDate();
+    return {
+      from: `${y}-${String(m).padStart(2, '0')}-01`,
+      to: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+    };
   }, []);
-  const [year, setYear] = useState('');
-  const [month, setMonth] = useState(() => {
+  const [startDate, setStartDate] = useState(() => {
     const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
   });
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [endDate, setEndDate] = useState(() => {
+    const now = new Date();
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  });
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [allExpenseCategories, setAllExpenseCategories] = useState<string[]>([]);
   const [catDropdownOpen, setCatDropdownOpen] = useState(false);
@@ -103,8 +111,6 @@ export default function DashboardPage() {
       if (showToast) setRefreshing(true);
       try {
         const qs = new URLSearchParams();
-        if (year) qs.set('year', year);
-        if (month) qs.set('month', month);
         if (startDate) qs.set('startDate', startDate);
         if (endDate) qs.set('endDate', endDate);
         if (selectedCategories.length > 0) qs.set('categories', selectedCategories.join(','));
@@ -121,7 +127,7 @@ export default function DashboardPage() {
         setRefreshing(false);
       }
     },
-    [year, month, startDate, endDate, selectedCategories, page, canAccessPage, showError, showSuccess]
+    [startDate, endDate, selectedCategories, page, canAccessPage, showError, showSuccess]
   );
 
   useEffect(() => {
@@ -166,18 +172,8 @@ export default function DashboardPage() {
       requiredPageKey="dashboard"
     >
       <div className="space-y-4">
-        {/* 3. 日期筛选栏 + 刷新按钮 */}
+        {/* 3. 统一 From ~ To 日期筛选栏 + 刷新按钮 */}
         <FilterBar
-          year={year}
-          onYearChange={(v) => {
-            setYear(v);
-            setPage(1);
-          }}
-          month={month}
-          onMonthChange={(v) => {
-            setMonth(v);
-            setPage(1);
-          }}
           startDate={startDate}
           onStartDateChange={(v) => {
             setStartDate(v);
@@ -247,10 +243,8 @@ export default function DashboardPage() {
             </div>
           }
           onReset={() => {
-            setYear('');
-            setMonth(currentMonthStr);
-            setStartDate('');
-            setEndDate('');
+            setStartDate(defaultDateRange.from);
+            setEndDate(defaultDateRange.to);
             setSelectedCategories([]);
             setCatDropdownOpen(false);
             setPage(1);

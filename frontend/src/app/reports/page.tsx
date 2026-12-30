@@ -21,14 +21,16 @@ import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
-const YEARS = ['2027', '2026', '2025', '2024'];
 
 export default function TaxReportsPage() {
   const { canAccessPage } = useAuth();
   const { showSuccess, showError } = useAlert();
 
-  // 1. LHDN 扣税汇总与报表状态
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  // 1. LHDN 扣税汇总与报表状态（统一采用 From ~ To 日期区间，并自动推导 YA 年份）
+  const currentYear = String(new Date().getFullYear());
+  const [startDate, setStartDate] = useState(`${currentYear}-01-01`);
+  const [endDate, setEndDate] = useState(`${currentYear}-12-31`);
+  const year = (startDate || endDate || `${currentYear}-01-01`).slice(0, 4);
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -163,19 +165,30 @@ export default function TaxReportsPage() {
       requiredPageKey="reports"
     >
       <div className="space-y-5">
-        {/* 顶部年份选择与一键导出 */}
+        {/* 顶部 From ~ To 日期区间筛选与一键导出 */}
         <div className="ledger-card p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <label className="text-xs font-semibold text-[#334155]">Assessment Year (YA):</label>
-            <select
-              value={year}
-              onChange={(e) => setYear(e.target.value)}
-              className="ledger-input py-1.5 text-xs w-32"
-            >
-              {YEARS.map((y) => (
-                <option key={y} value={y}>YA {y}</option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-[#64748B] whitespace-nowrap">From</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="ledger-input py-1.5 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-[#64748B] whitespace-nowrap">To</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="ledger-input py-1.5 text-xs"
+              />
+            </div>
+            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#F1F5F9] dark:bg-[#1E293B] text-[#475569] dark:text-[#CBD5E1]">
+              YA {year}
+            </span>
             <button
               type="button"
               onClick={() => loadData(true)}

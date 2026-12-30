@@ -129,6 +129,7 @@ function computeBudgetMetrics(budgetRow, spentAmount) {
     budget_month: periodVal,
     monthly_limit: limit,
     alert_threshold_pct: threshold,
+    is_custom_override: Boolean(budgetRow.is_custom_override),
     notes: budgetRow.notes || '',
     spent_amount: spent,
     remaining_amount: remaining,
@@ -146,10 +147,33 @@ function computeBudgetMetrics(budgetRow, spentAmount) {
   };
 }
 
-// 2. 查询用户全部或指定周期预算并关联实时支出数据
+// 1b. 计算用户指定时间范围或全量总收入（用于限制预算默认不可超过总收入，除非开启 Custom 超额模式）
+async function getUserTotalIncome(userId, { startDate = '', endDate = '' } = {}) {
+  const params = [userId];
+  const conds = ['user_id = $1'];
+  if (startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    params.push(startDate);
+    conds.push(`date >= $${params.length}::date`);
+  }
+  if (endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    params.push(endDate);
+    conds.push(`date <= $${params.length}::date`);
+  }
+  const { rows } = await pool.query(
+    `SELECT COALESCE(SUM(CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE total_amount END), 0)::numeric(12,2) AS total_income
+     FROM income_records
+     WHERE ${conds.join(' AND ')}`,
+    params
+  );
+  return Number(rows[0]?.total_income || 0);
+}
+
+// 2. 查询用户全部或指定周期/日期范围预算并关联实时支出与总收入数据
 async function listBudgetsWithProgress(userId, periodOrOpts = '') {
   let periodTypeFilter = 'all';
   let periodValueFilter = '';
+  let startDateFilter = '';
+  let endDateFilter = '';
 
   if (typeof periodOrOpts === 'string') {
     if (periodOrOpts) {
@@ -159,6 +183,8 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
   } else if (periodOrOpts && typeof periodOrOpts === 'object') {
     periodTypeFilter = periodOrOpts.periodType || 'all';
     periodValueFilter = periodOrOpts.month || periodOrOpts.periodValue || '';
+    startDateFilter = periodOrOpts.startDate || '';
+    endDateFilter = periodOrOpts.endDate || '';
   }
 
   const params = [userId];
@@ -172,10 +198,26 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
     conds.push(`budget_month = $${params.length}`);
   }
 
-  const { rows: budgetRows } = await pool.query(
-    `SELECT * FROM budgets WHERE ${conds.join(' AND ')} ORDER BY period_type ASC, budget_month DESC, category ASC`,
-    params
-  );
+  const [{ rows: rawBudgetRows }, totalIncomeAll, periodIncome] = await Promise.all([
+    pool.query(
+      `SELECT * FROM budgets WHERE ${conds.join(' AND ')} ORDER BY period_type ASC, budget_month DESC, category ASC`,
+      params
+    ),
+    getUserTotalIncome(userId),
+    startDateFilter || endDateFilter
+      ? getUserTotalIncome(userId, { startDate: startDateFilter, endDate: endDateFilter })
+      : Promise.resolve(null),
+  ]);
+
+  // 若传入了 From ~ To 日期筛选，按周期区间与 [startDateFilter, endDateFilter] 重叠过滤
+  const budgetRows = rawBudgetRows.filter((row) => {
+    if (!startDateFilter && !endDateFilter) return true;
+    const pType = inferPeriodType(row.budget_month, row.period_type);
+    const range = periodToDateRange(pType, row.budget_month);
+    if (startDateFilter && range.endExclusive <= startDateFilter) return false;
+    if (endDateFilter && range.start > endDateFilter) return false;
+    return true;
+  });
 
   // 按不同的 (start, endExclusive) 周期分组聚合支出，避免 N+1 查询
   const rangeGroups = new Map();
@@ -219,6 +261,8 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
   const totalSpent = Number(items.reduce((s, x) => s + x.spent_amount, 0).toFixed(2));
   const alertsCount = items.filter((x) => x.pace_status === 'pace_warning' || x.pace_status === 'exceeded').length;
 
+  const effectiveIncome = periodIncome !== null && periodIncome > 0 ? periodIncome : totalIncomeAll;
+
   return {
     budget_month: periodValueFilter || getCurrentMonthStr(),
     period_type: periodTypeFilter,
@@ -229,32 +273,83 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
       total_remaining: Number((totalBudget - totalSpent).toFixed(2)),
       overall_used_pct: totalBudget > 0 ? Number(((totalSpent / totalBudget) * 100).toFixed(1)) : 0,
       alerts_count: alertsCount,
+      total_income: effectiveIncome,
+      income_remaining_for_budget: Number(Math.max(0, effectiveIncome - totalBudget).toFixed(2)),
     },
   };
 }
 
-// 3. 新增或更新预算（支持 daily / monthly / yearly）
+// 3. 新增或更新预算（支持 daily / monthly / yearly，默认不可超过用户总收入，勾选 Custom 超额模式可突破限制）
 async function upsertBudget(userId, data) {
   const periodType = inferPeriodType(data.budget_month, data.period_type);
   const periodVal = data.budget_month || getCurrentPeriodValue(periodType);
   const cat = String(data.category || 'other').trim().toLowerCase();
+  const limit = Number(data.monthly_limit);
+  const isCustomOverride = Boolean(data.is_custom_override);
+
+  if (!isCustomOverride) {
+    const totalIncome = await getUserTotalIncome(userId);
+    const { rows: existingSumRows } = await pool.query(
+      `SELECT COALESCE(SUM(monthly_limit), 0)::numeric(12,2) AS other_total
+       FROM budgets
+       WHERE user_id = $1 AND period_type = $2 AND budget_month = $3 AND LOWER(category) <> $4`,
+      [userId, periodType, periodVal, cat]
+    );
+    const otherTotal = Number(existingSumRows[0]?.other_total || 0);
+    if (totalIncome > 0 && otherTotal + limit > totalIncome + 0.001) {
+      const err = new Error(
+        `Budget total (MYR ${(otherTotal + limit).toFixed(2)}) exceeds your Total Income (MYR ${totalIncome.toFixed(2)}). Enable "Custom Budget (Allow Exceeding Income)" if you want to set a higher limit.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   const { rows } = await pool.query(
-    `INSERT INTO budgets (user_id, category, period_type, budget_month, monthly_limit, alert_threshold_pct, last_alert_level, notes)
-     VALUES ($1, $2, $3, $4, $5, $6, 'none', $7)
+    `INSERT INTO budgets (user_id, category, period_type, budget_month, monthly_limit, alert_threshold_pct, is_custom_override, last_alert_level, notes)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'none', $8)
      ON CONFLICT (user_id, category, period_type, budget_month) DO UPDATE
      SET monthly_limit = EXCLUDED.monthly_limit,
          alert_threshold_pct = EXCLUDED.alert_threshold_pct,
+         is_custom_override = EXCLUDED.is_custom_override,
          last_alert_level = 'none',
          notes = EXCLUDED.notes,
          updated_at = NOW()
      RETURNING *`,
-    [userId, cat, periodType, periodVal, Number(data.monthly_limit), Number(data.alert_threshold_pct || 80), data.notes || '']
+    [userId, cat, periodType, periodVal, limit, Number(data.alert_threshold_pct || 80), isCustomOverride, data.notes || '']
   );
   return rows[0];
 }
 
 // 4. 按 ID 更新单条预算
 async function updateBudgetById(budgetId, userId, data) {
+  const existingRes = await pool.query('SELECT * FROM budgets WHERE id = $1 AND user_id = $2 LIMIT 1', [budgetId, userId]);
+  const existing = existingRes.rows[0];
+  if (!existing) return null;
+
+  const nextLimit = data.monthly_limit !== undefined ? Number(data.monthly_limit) : Number(existing.monthly_limit);
+  const nextCustom = data.is_custom_override !== undefined ? Boolean(data.is_custom_override) : Boolean(existing.is_custom_override);
+  const nextPeriodType = data.period_type || existing.period_type;
+  const nextMonth = data.budget_month || existing.budget_month;
+
+  if (!nextCustom) {
+    const totalIncome = await getUserTotalIncome(userId);
+    const { rows: otherRows } = await pool.query(
+      `SELECT COALESCE(SUM(monthly_limit), 0)::numeric(12,2) AS other_total
+       FROM budgets
+       WHERE user_id = $1 AND period_type = $2 AND budget_month = $3 AND id <> $4`,
+      [userId, nextPeriodType, nextMonth, budgetId]
+    );
+    const otherTotal = Number(otherRows[0]?.other_total || 0);
+    if (totalIncome > 0 && otherTotal + nextLimit > totalIncome + 0.001) {
+      const err = new Error(
+        `Budget total (MYR ${(otherTotal + nextLimit).toFixed(2)}) exceeds your Total Income (MYR ${totalIncome.toFixed(2)}). Enable "Custom Budget (Allow Exceeding Income)" to override.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   const { rows } = await pool.query(
     `UPDATE budgets
      SET category = COALESCE($1, category),
@@ -262,10 +357,11 @@ async function updateBudgetById(budgetId, userId, data) {
          budget_month = COALESCE($3, budget_month),
          monthly_limit = COALESCE($4, monthly_limit),
          alert_threshold_pct = COALESCE($5, alert_threshold_pct),
+         is_custom_override = COALESCE($6, is_custom_override),
          last_alert_level = 'none',
-         notes = COALESCE($6, notes),
+         notes = COALESCE($7, notes),
          updated_at = NOW()
-     WHERE id = $7 AND user_id = $8
+     WHERE id = $8 AND user_id = $9
      RETURNING *`,
     [
       data.category ? String(data.category).toLowerCase() : null,
@@ -273,6 +369,7 @@ async function updateBudgetById(budgetId, userId, data) {
       data.budget_month || null,
       data.monthly_limit !== undefined ? Number(data.monthly_limit) : null,
       data.alert_threshold_pct !== undefined ? Number(data.alert_threshold_pct) : null,
+      data.is_custom_override !== undefined ? Boolean(data.is_custom_override) : null,
       data.notes ?? null,
       budgetId,
       userId,

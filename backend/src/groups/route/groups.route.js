@@ -26,6 +26,8 @@ router.put('/:id/members/:memberId', verifyAccessToken, requirePageAccess('group
 router.delete('/:id/members/:memberId', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('memberId'), ctrl.removeMember);
 
 router.post('/:id/expenses', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateBody(tripExpenseSchema), ctrl.addExpense);
+router.put('/:id/expenses/:expenseId', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('expenseId'), validateBody(tripExpenseSchema), ctrl.updateExpense);
+router.post('/:id/expenses/:expenseId/mark-paid', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('expenseId'), ctrl.markExpenseMemberPaid);
 router.delete('/:id/expenses/:expenseId', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateUuidParam('expenseId'), ctrl.removeExpense);
 
 router.post('/:id/settlements', verifyAccessToken, requirePageAccess('groups'), validateUuidParam('id'), validateBody(tripSettlementSchema), ctrl.settle);
