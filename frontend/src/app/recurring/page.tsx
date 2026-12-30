@@ -420,7 +420,7 @@ export default function RecurringBillsPage() {
               className="ledger-input py-1.5 text-xs w-40"
             >
               <option value="all">Type: All</option>
-              <option value="expense">Expense Bills</option>
+              <option value="expense">Fixed Expense</option>
               <option value="income">Fixed Income</option>
             </select>
             <select
@@ -525,7 +525,7 @@ export default function RecurringBillsPage() {
                               : 'bg-[#FEF2F2] text-[#DC2626]'
                           }`}
                         >
-                          {formatLabel(r.entry_type)}
+                          {r.entry_type === 'income' ? 'Fixed Income' : 'Fixed Expense'}
                         </span>
                       </td>
                       <td className="py-3 px-4">{formatLabel(r.category)}</td>
@@ -664,8 +664,8 @@ export default function RecurringBillsPage() {
                 }}
                 className="ledger-input text-xs"
               >
-                <option value="expense">Expense Bill</option>
-                <option value="income">Recurring Income</option>
+                <option value="expense">Fixed Expense</option>
+                <option value="income">Fixed Income</option>
               </select>
             </div>
 
@@ -829,7 +829,9 @@ export default function RecurringBillsPage() {
               </div>
               <div>
                 <div className="text-[10px] uppercase text-[#64748B] font-semibold">Entry Type</div>
-                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">{formatLabel(viewRule.entry_type)}</div>
+                <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC] mt-0.5">
+                  {viewRule.entry_type === 'income' ? 'Fixed Income' : 'Fixed Expense'}
+                </div>
               </div>
               <div>
                 <div className="text-[10px] uppercase text-[#64748B] font-semibold">Category</div>
