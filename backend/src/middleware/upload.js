@@ -110,6 +110,40 @@ function validateUploadedFileContent(req, res, next) {
   return next();
 }
 
+// 6. 语音录制音频内存上传实例（支持任何浏览器录音格式 webm/mp4/ogg/wav/m4a，最大 10 MB）
+const ALLOWED_AUDIO_MIME_PREFIXES = [
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'video/webm',
+];
+
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10 MB
+    files: 1,
+  },
+  fileFilter: (req, file, cb) => {
+    file.originalname = sanitizeFilename(file.originalname || 'voice.webm');
+    const baseMime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_AUDIO_MIME_PREFIXES.includes(baseMime)) {
+      const err = new Error('Unsupported Audio Format. Please Record Using Microphone (WebM, MP4, OGG, WAV).');
+      err.statusCode = 400;
+      return cb(err);
+    }
+    return cb(null, true);
+  },
+});
+
+upload.audio = audioUpload;
 upload.validateUploadedFileContent = validateUploadedFileContent;
 upload.hasValidFileMagicSignature = hasValidFileMagicSignature;
 upload.sanitizeFilename = sanitizeFilename;

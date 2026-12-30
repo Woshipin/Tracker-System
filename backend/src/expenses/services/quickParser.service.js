@@ -4,6 +4,7 @@
 
 const { formatPgDate } = require('../../middleware/security');
 const { convertToMyr } = require('../../fx/services/fx.service');
+const { parseMultilingualQuickText } = require('../../services/gemini.service');
 
 const CATEGORY_RULES = [
   { cat: 'dining', re: /(lunch|dinner|breakfast|coffee|latte|kopi|makan|nasi|ramen|sushi|cafe|tea|teh|food|restaurant|晚餐|午餐|早餐|咖啡|奶茶|吃饭|拉面|火锅|鸡饭|茶室)/i },
@@ -35,10 +36,82 @@ const LHDN_RULES = [
   { tag: 'domestic_tourism', re: /(hotel|resort|langkawi|penang|sabah|melaka|genting|cameron|国内旅游|酒店)/i },
 ];
 
-// 1. 解析多语言自然语言记账文本（语音转文字或复制粘贴 WhatsApp 账单）
+// 1. 解析多语言自然语言记账文本（优先 Gemini 任意语言智能解析，离线/无 Key 时自动回退本地正则解析）
 async function parseQuickTransactionText(rawText, entryType = 'expense') {
   const text = String(rawText || '').trim();
   const now = new Date();
+  const today = formatPgDate(now);
+  const timeStr = now.toTimeString().slice(0, 8);
+
+  if (text && process.env.NODE_ENV !== 'test' && (process.env.GEMINI_API_KEY || '').trim()) {
+    try {
+      const ai = await parseMultilingualQuickText(text, entryType);
+      if (ai) {
+        const total = Number(ai.total_price ?? ai.total_amount ?? 0);
+        const tax = Math.max(0, Number(ai.total_tax || 0));
+        const orig = Number(ai.original_total_price > 0 ? ai.original_total_price : Math.max(0, total - tax));
+        const cur = String(ai.currency || 'MYR').toUpperCase();
+        const fx = await convertToMyr(total, cur);
+        const cleanTitle = String(ai.items_name || ai.income_name || text)
+          .trim()
+          .toLowerCase()
+          .slice(0, 140);
+        const rawLines = Array.isArray(ai.items_line) ? ai.items_line : [];
+        const itemsLine =
+          rawLines.length > 0
+            ? rawLines
+                .filter((it) => String(it?.items_name || '').trim())
+                .map((it) => {
+                  const qty = Math.max(1, Math.round(Number(it.quantity || 1)));
+                  const unit = Math.max(0, Number(it.original_price || 0));
+                  const itTax = Math.max(0, Number(it.tax || 0));
+                  const name = String(it.items_name).trim().toLowerCase().slice(0, 140);
+                  return {
+                    item_name: name,
+                    items_name: name,
+                    quantity: qty,
+                    original_price: Number(unit.toFixed(2)),
+                    tax: Number(itTax.toFixed(2)),
+                    total_price: Number((qty * unit + itTax).toFixed(2)),
+                  };
+                })
+            : [
+                {
+                  item_name: cleanTitle,
+                  items_name: cleanTitle,
+                  quantity: 1,
+                  original_price: Number(orig.toFixed(2)),
+                  tax: Number(tax.toFixed(2)),
+                  total_price: Number(total.toFixed(2)),
+                },
+              ];
+
+        return {
+          entry_type: entryType,
+          item_name: cleanTitle,
+          items_name: cleanTitle,
+          income_name: cleanTitle,
+          category: String(ai.category || (entryType === 'income' ? 'sales' : 'other')).toLowerCase(),
+          date: formatPgDate(ai.date, today),
+          time: String(ai.time || timeStr).slice(0, 20),
+          payment_method: String(ai.payment_method || 'duitnow').toLowerCase(),
+          currency: cur,
+          exchange_rate: fx.exchange_rate,
+          base_amount_myr: fx.base_amount_myr,
+          tax_relief_category: entryType === 'expense' ? String(ai.tax_relief_category || 'none').toLowerCase() : 'none',
+          original_total_price: Number(orig.toFixed(2)),
+          total_tax: Number(tax.toFixed(2)),
+          total_price: Number(total.toFixed(2)),
+          total_amount: Number(total.toFixed(2)),
+          entry_source: 'voice_whatsapp',
+          notes: String(ai.notes || text).trim().slice(0, 180),
+          items_line: itemsLine,
+        };
+      }
+    } catch {
+      // 忽略异常，平滑回退至下方本地正则解析
+    }
+  }
 
   // 提取币种与金额（支持 RM 25.50 / SGD 12 / $18 / 38块 / 45元 / 120.50）
   let currency = 'MYR';
@@ -118,8 +191,6 @@ async function parseQuickTransactionText(rawText, entryType = 'expense') {
   }
 
   const fx = await convertToMyr(amount, currency);
-  const today = formatPgDate(now);
-  const timeStr = now.toTimeString().slice(0, 8);
 
   return {
     entry_type: entryType,

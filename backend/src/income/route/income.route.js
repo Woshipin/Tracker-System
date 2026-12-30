@@ -17,6 +17,7 @@ router.get('/', ctrl.listIncome);
 router.post('/', ctrl.createIncome);
 router.post('/ai-scan', upload.single('file'), upload.validateUploadedFileContent, ctrl.aiScanIncome);
 router.post('/quick-parse', validateBody(quickParseSchema), ctrl.quickParseIncome);
+router.post('/voice-transcribe', upload.audio.single('audio'), ctrl.voiceTranscribeIncome);
 router.put('/:id', validateUuidParam('id'), ctrl.updateIncome);
 router.delete('/:id', validateUuidParam('id'), ctrl.removeIncome);
 

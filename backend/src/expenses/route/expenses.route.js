@@ -17,6 +17,7 @@ router.get('/', ctrl.listExpenses);
 router.post('/', ctrl.createExpense);
 router.post('/ai-scan', upload.single('file'), upload.validateUploadedFileContent, ctrl.aiScanExpense);
 router.post('/quick-parse', validateBody(quickParseSchema), ctrl.quickParseExpense);
+router.post('/voice-transcribe', upload.audio.single('audio'), ctrl.voiceTranscribeExpense);
 router.put('/:id', validateUuidParam('id'), ctrl.updateExpense);
 router.delete('/:id', validateUuidParam('id'), ctrl.removeExpense);
 
