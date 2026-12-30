@@ -3,6 +3,7 @@
  */
 
 const pool = require('../../config/db');
+const { seedDefaultMasterDataForUser } = require('./migration');
 
 // 1. 允许操作的字典表配置（防止 SQL 注入）
 const MASTER_TABLES = {
@@ -59,7 +60,17 @@ async function listMasterItems(type, userId, { search = '', onlyDefault = 'all',
     WHERE ${conditions.join(' AND ')}
     ORDER BY ${cfg.orderBy}
   `;
-  const { rows } = await pool.query(sql, params);
+  let { rows } = await pool.query(sql, params);
+
+  // 若该用户在该基础字典表尚未初始化系统默认数据（例如直接 SQL 建号），自动补齐默认字典并重新查询
+  if (rows.length === 0 && !search.trim() && onlyDefault !== 'custom' && userId) {
+    const cntRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM ${cfg.table} WHERE user_id = $1`, [userId]);
+    if (Number(cntRes.rows[0]?.cnt || 0) === 0) {
+      await seedDefaultMasterDataForUser(userId);
+      const retry = await pool.query(sql, params);
+      rows = retry.rows;
+    }
+  }
   return rows;
 }
 

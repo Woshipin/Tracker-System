@@ -3,8 +3,8 @@
  */
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, Globe2, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowLeftRight, Globe2, RefreshCw, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/components/AuthProvider';
@@ -29,10 +29,11 @@ export default function ExchangeRatesPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // 快速换算器状态
+  // 快速换算器与全球货币搜索状态
   const [calcAmount, setCalcAmount] = useState('100');
   const [calcFrom, setCalcFrom] = useState('USD');
   const [calcTo, setCalcTo] = useState('MYR');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const loadRates = useCallback(
     async (forceOnlineRefresh = false) => {
@@ -67,13 +68,49 @@ export default function ExchangeRatesPage() {
     loadRates(true);
   }, [loadRates]);
 
-  const currencyNameMap = new Map(currencies.map((c) => [c.code.toUpperCase(), c]));
-  const dbCurrencyCodes = currencies.map((c) => c.code.toUpperCase());
-  const rateEntries = data
-    ? Object.entries(data.rates)
-        .filter(([code]) => dbCurrencyCodes.length === 0 || dbCurrencyCodes.includes(code.toUpperCase()))
-        .sort(([a], [b]) => a.localeCompare(b))
-    : [];
+  const currencyNameMap = useMemo(
+    () => new Map(currencies.map((c) => [c.code.toUpperCase(), c])),
+    [currencies]
+  );
+
+  // 使用浏览器原生 Intl.DisplayNames 为全球 160+ ISO 货币提供完整英文名称
+  const getGlobalCurrencyName = useCallback(
+    (code: string) => {
+      const upper = code.toUpperCase();
+      const dbMeta = currencyNameMap.get(upper);
+      if (dbMeta?.name && dbMeta.name.toUpperCase() !== upper) return dbMeta.name;
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+          const dn = new Intl.DisplayNames(['en'], { type: 'currency' });
+          const resolved = dn.of(upper);
+          if (resolved) return resolved;
+        }
+      } catch {
+        // ignore
+      }
+      return upper;
+    },
+    [currencyNameMap]
+  );
+
+  const allRateEntries = useMemo(
+    () => (data ? Object.entries(data.rates).sort(([a], [b]) => a.localeCompare(b)) : []),
+    [data]
+  );
+
+  const allCurrencyCodes = useMemo(
+    () => (allRateEntries.length > 0 ? allRateEntries.map(([code]) => code) : ['MYR', 'USD', 'SGD', 'EUR', 'GBP']),
+    [allRateEntries]
+  );
+
+  const rateEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return allRateEntries;
+    return allRateEntries.filter(([code]) => {
+      const fullName = getGlobalCurrencyName(code).toLowerCase();
+      return code.toLowerCase().includes(q) || fullName.includes(q);
+    });
+  }, [allRateEntries, searchQuery, getGlobalCurrencyName]);
 
   const fromRate = data?.rates[calcFrom] || 1;
   const toRate = data?.rates[calcTo] || 1;
@@ -97,13 +134,11 @@ export default function ExchangeRatesPage() {
                 onChange={(e) => setBaseCurrency(e.target.value)}
                 className="ledger-input w-auto py-1.5 text-xs font-bold"
               >
-                {(dbCurrencyCodes.length > 0 ? dbCurrencyCodes : data?.supported_currencies || ['MYR']).map(
-                  (code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  )
-                )}
+                {allCurrencyCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {code} — {getGlobalCurrencyName(code)}
+                  </option>
+                ))}
               </select>
             </div>
             {data && (
@@ -149,9 +184,9 @@ export default function ExchangeRatesPage() {
                 onChange={(e) => setCalcFrom(e.target.value)}
                 className="ledger-input"
               >
-                {rateEntries.map(([code]) => (
+                {allRateEntries.map(([code]) => (
                   <option key={code} value={code}>
-                    {code}
+                    {code} — {getGlobalCurrencyName(code)}
                   </option>
                 ))}
               </select>
@@ -163,9 +198,9 @@ export default function ExchangeRatesPage() {
                 onChange={(e) => setCalcTo(e.target.value)}
                 className="ledger-input"
               >
-                {rateEntries.map(([code]) => (
+                {allRateEntries.map(([code]) => (
                   <option key={code} value={code}>
-                    {code}
+                    {code} — {getGlobalCurrencyName(code)}
                   </option>
                 ))}
               </select>
@@ -179,8 +214,23 @@ export default function ExchangeRatesPage() {
           </div>
         </div>
 
-        {/* 实时线上汇率表 */}
+        {/* 全球实时线上汇率表（含快速搜索） */}
         <div className="ledger-card overflow-hidden">
+          <div className="p-3.5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search any global currency (e.g. USD, Euro, Yen, GBP, Ringgit)..."
+                className="ledger-input pl-8 py-1.5 text-xs"
+              />
+            </div>
+            <div className="text-xs font-semibold text-[#64748B] tabular-nums">
+              Showing {rateEntries.length} / {allRateEntries.length} Global Currencies
+            </div>
+          </div>
           {loading ? (
             <div className="p-8 text-center text-sm text-[#64748B]">Loading Real-Time Online Exchange Rates...</div>
           ) : (
@@ -213,7 +263,7 @@ export default function ExchangeRatesPage() {
                           {code} {meta?.symbol ? `(${meta.symbol})` : ''}
                         </td>
                         <td className="px-4 py-3 text-[#334155] whitespace-nowrap">
-                          {meta?.name || code}
+                          {getGlobalCurrencyName(code)}
                         </td>
                         <td className="px-4 py-3 text-right font-bold tabular-nums text-[#0F172A] whitespace-nowrap">
                           {Number(rate).toFixed(6)}

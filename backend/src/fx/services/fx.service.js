@@ -37,8 +37,8 @@ async function getConfiguredCurrencyCodes() {
   }
 }
 
-// 2. 拉取免费公开实时汇率接口（完全免费、无需付费 Key）
-async function fetchExternalFreeRates(base = 'MYR', targetCodes = SUPPORTED_CURRENCIES) {
+// 2. 拉取免费公开全球实时汇率接口（完全免费、无需付费 Key，保留全部 160+ 全球 ISO 货币）
+async function fetchExternalFreeRates(base = 'MYR') {
   if (process.env.NODE_ENV === 'test' || process.env.DISABLE_EXTERNAL_FX === 'true') {
     return null;
   }
@@ -64,23 +64,24 @@ async function fetchExternalFreeRates(base = 'MYR', targetCodes = SUPPORTED_CURR
 
   for (const ep of endpoints) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 7000);
     try {
       const res = await fetch(ep.url, { signal: controller.signal });
       if (!res.ok) continue;
       const json = await res.json();
       const { rates: rawRates, onlineUpdatedAt } = ep.extract(json);
       if (rawRates && typeof rawRates === 'object') {
-        const filtered = {};
-        for (const code of targetCodes) {
-          if (code === base) {
-            filtered[code] = 1;
-          } else if (Number.isFinite(Number(rawRates[code])) && Number(rawRates[code]) > 0) {
-            filtered[code] = Number(Number(rawRates[code]).toFixed(6));
+        const allGlobal = {};
+        for (const [rawCode, rawVal] of Object.entries(rawRates)) {
+          const code = String(rawCode || '').trim().toUpperCase();
+          const num = Number(rawVal);
+          if (/^[A-Z]{3}$/.test(code) && Number.isFinite(num) && num > 0) {
+            allGlobal[code] = code === base ? 1 : Number(num.toFixed(6));
           }
         }
-        if (Object.keys(filtered).length >= 5) {
-          return { rates: filtered, source: ep.source, onlineUpdatedAt };
+        allGlobal[base] = 1;
+        if (Object.keys(allGlobal).length >= 10) {
+          return { rates: allGlobal, source: ep.source, onlineUpdatedAt };
         }
       }
     } catch {
@@ -92,18 +93,21 @@ async function fetchExternalFreeRates(base = 'MYR', targetCodes = SUPPORTED_CURR
   return null;
 }
 
-// 2. 将最新汇率持久化到 PostgreSQL fx_rates_cache 表
+// 2b. 将全球最新汇率批量持久化到 PostgreSQL fx_rates_cache 表（单次 UNNEST 极速写入）
 async function saveRatesToDb(base, rates, source) {
   try {
-    for (const [target, rate] of Object.entries(rates)) {
-      await pool.query(
-        `INSERT INTO fx_rates_cache (base_currency, target_currency, rate, source, fetched_at)
-         VALUES ($1, $2, $3, $4, NOW())
-         ON CONFLICT (base_currency, target_currency) DO UPDATE
-         SET rate = EXCLUDED.rate, source = EXCLUDED.source, fetched_at = NOW()`,
-        [base, target, rate, source]
-      );
-    }
+    const entries = Object.entries(rates || {});
+    if (entries.length === 0) return;
+    const targets = entries.map(([t]) => t);
+    const vals = entries.map(([, r]) => Number(r));
+    await pool.query(
+      `INSERT INTO fx_rates_cache (base_currency, target_currency, rate, source, fetched_at)
+       SELECT $1, t, r, $4, NOW()
+       FROM UNNEST($2::text[], $3::numeric[]) AS u(t, r)
+       ON CONFLICT (base_currency, target_currency) DO UPDATE
+       SET rate = EXCLUDED.rate, source = EXCLUDED.source, fetched_at = NOW()`,
+      [base, targets, vals, source]
+    );
   } catch {
     // 忽略缓存写入异常，不影响主流程
   }
@@ -121,37 +125,36 @@ function buildFallbackRates(base = 'MYR') {
   return result;
 }
 
-// 4. 获取最新汇率（缓存优先级：Redis/内存 6小时 -> 免费外网 API -> PostgreSQL 缓存 -> 本地兜底；forceRefresh 时强制实时拉取线上数据）
+// 4. 获取全球最新汇率（支持任意 3 位 ISO 基准货币与全部 160+ 全球货币；forceRefresh 时强制实时拉取线上数据）
 async function getLiveRates(base = 'MYR', forceRefresh = false) {
-  const configuredCodes = await getConfiguredCurrencyCodes();
-  const cleanBase = configuredCodes.includes(String(base || '').toUpperCase())
-    ? String(base).toUpperCase()
-    : 'MYR';
-  const cacheKey = `fx:rates:${cleanBase}`;
+  const rawBase = String(base || 'MYR').trim().toUpperCase();
+  const cleanBase = /^[A-Z]{3}$/.test(rawBase) ? rawBase : 'MYR';
+  const cacheKey = `fx:rates:global:${cleanBase}`;
 
   if (!forceRefresh) {
     const cached = await cacheGet(cacheKey);
     if (cached) return cached;
   }
 
-  // 尝试免费实时 API
-  const live = await fetchExternalFreeRates(cleanBase, configuredCodes);
+  // 尝试免费实时 API（返回全球 160+ 货币）
+  const live = await fetchExternalFreeRates(cleanBase);
   if (live) {
-    const merged = { ...buildFallbackRates(cleanBase), ...live.rates, [cleanBase]: 1 };
+    const merged = { ...live.rates, [cleanBase]: 1 };
+    const allCodes = Object.keys(merged).sort();
     const payload = {
       base: cleanBase,
       rates: merged,
       source: live.source,
       online_updated_at: live.onlineUpdatedAt || new Date().toISOString(),
       fetched_at: new Date().toISOString(),
-      supported_currencies: configuredCodes,
+      supported_currencies: allCodes,
     };
     await cacheSet(cacheKey, payload, 6 * 3600);
     await saveRatesToDb(cleanBase, merged, live.source);
     return payload;
   }
 
-  // 尝试读取 PostgreSQL 已持久化汇率
+  // 尝试读取 PostgreSQL 已持久化全球汇率
   try {
     const { rows } = await pool.query(
       'SELECT target_currency, rate, source, fetched_at FROM fx_rates_cache WHERE base_currency = $1',
@@ -167,7 +170,7 @@ async function getLiveRates(base = 'MYR', forceRefresh = false) {
         rates: dbRates,
         source: `${rows[0].source}_db_cache`,
         fetched_at: rows[0].fetched_at,
-        supported_currencies: SUPPORTED_CURRENCIES,
+        supported_currencies: Object.keys(dbRates).sort(),
       };
       await cacheSet(cacheKey, payload, 3600);
       return payload;
