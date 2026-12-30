@@ -9,6 +9,7 @@ import { LanguageProvider } from '@/components/LanguageProvider';
 import { AlertProvider } from '@/components/AlertProvider';
 import { AuthProvider } from '@/components/AuthProvider';
 import { PersistentAppLayout } from '@/components/AppShell';
+import { GlobalSelectEnhancer } from '@/components/GlobalSelectEnhancer';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -68,6 +69,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <AlertProvider>
               <AuthProvider>
                 <PersistentAppLayout>{children}</PersistentAppLayout>
+                <GlobalSelectEnhancer />
               </AuthProvider>
             </AlertProvider>
           </LanguageProvider>
