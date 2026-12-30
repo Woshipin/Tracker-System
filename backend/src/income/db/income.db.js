@@ -177,10 +177,18 @@ async function createIncomeRecord(userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO income_items (income_id, item_name, quantity, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO income_items (income_id, item_name, quantity, unit_price, original_price, tax, total_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
          RETURNING *`,
-        [income.id, it.item_name ?? it.items_name ?? '', Math.max(1, Math.round(Number(it.quantity) || 1)), it.original_price, it.tax, it.total_price]
+        [
+          income.id,
+          it.item_name ?? it.items_name ?? '',
+          Math.max(1, Math.round(Number(it.quantity) || 1)),
+          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
+          it.original_price,
+          it.tax,
+          it.total_price,
+        ]
       );
       savedItems.push(itRes.rows[0]);
     }
@@ -251,10 +259,18 @@ async function updateIncomeRecord(id, userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO income_items (income_id, item_name, quantity, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO income_items (income_id, item_name, quantity, unit_price, original_price, tax, total_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
          RETURNING *`,
-        [id, it.item_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [
+          id,
+          it.item_name,
+          it.quantity,
+          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
+          it.original_price,
+          it.tax,
+          it.total_price,
+        ]
       );
       savedItems.push(itRes.rows[0]);
     }

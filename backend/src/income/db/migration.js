@@ -41,6 +41,7 @@ async function runIncomeMigration() {
         income_id UUID NOT NULL REFERENCES income_records(id) ON DELETE CASCADE,
         item_name VARCHAR(200) NOT NULL DEFAULT '',
         quantity INTEGER NOT NULL DEFAULT 1,
+        unit_price NUMERIC(12, 2),
         original_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
@@ -62,7 +63,7 @@ async function runIncomeMigration() {
       'document_image', 'entry_source', 'exchange_rate', 'base_amount_myr', 'created_at', 'updated_at',
     ];
     const expectedItemOrder = [
-      'id', 'income_id', 'item_name', 'quantity', 'original_price', 'tax', 'total_price', 'created_at',
+      'id', 'income_id', 'item_name', 'quantity', 'unit_price', 'original_price', 'tax', 'total_price', 'created_at',
     ];
 
     const incMatches =
@@ -90,6 +91,7 @@ async function runIncomeMigration() {
           ? 'items_name'
           : "''";
       const docImgExpr = incSet.has('document_image') ? 'document_image' : "''";
+      const unitPriceExpr = itemSet.has('unit_price') ? 'unit_price' : 'original_price';
 
       await client.query(`
         CREATE TABLE income_records_aligned (
@@ -134,6 +136,7 @@ async function runIncomeMigration() {
           income_id UUID NOT NULL REFERENCES income_records_aligned(id) ON DELETE CASCADE,
           item_name VARCHAR(200) NOT NULL DEFAULT '',
           quantity INTEGER NOT NULL DEFAULT 1,
+          unit_price NUMERIC(12, 2),
           original_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
           tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
           total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
@@ -143,11 +146,11 @@ async function runIncomeMigration() {
 
       await client.query(`
         INSERT INTO income_items_aligned (
-          id, income_id, item_name, quantity, original_price, tax, total_price, created_at
+          id, income_id, item_name, quantity, unit_price, original_price, tax, total_price, created_at
         )
         SELECT
           id, income_id, ${itemNameExpr}, GREATEST(1, ROUND(quantity))::integer,
-          original_price, tax, total_price, created_at
+          ${unitPriceExpr}, original_price, tax, total_price, created_at
         FROM income_items;
       `);
 
@@ -165,6 +168,7 @@ async function runIncomeMigration() {
 
     // 3. 建立百万级查询复合索引与 GIN 全文索引
     await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE income_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12, 2);`);
     await client.query('DROP INDEX IF EXISTS idx_income_user_date;');
     await client.query('CREATE INDEX IF NOT EXISTS idx_income_user_date ON income_records(user_id, date DESC, created_at DESC);');
     await client.query('CREATE INDEX IF NOT EXISTS idx_income_user_cat ON income_records(user_id, category);');

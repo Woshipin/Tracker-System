@@ -57,6 +57,7 @@ async function runExpensesMigration() {
         expense_id UUID NOT NULL REFERENCES expense_record(id) ON DELETE CASCADE,
         item_name VARCHAR(200) NOT NULL DEFAULT '',
         quantity INTEGER NOT NULL DEFAULT 1,
+        unit_price NUMERIC(12, 2),
         original_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
@@ -73,6 +74,7 @@ async function runExpensesMigration() {
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE expense_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12, 2);`);
 
     // 2. 创建百万级数据复合索引（含 Keyset Cursor 游标索引、LHDN 税务标签索引与全文搜索索引）
     await client.query('DROP INDEX IF EXISTS idx_expenses_user_date;');

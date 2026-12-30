@@ -226,10 +226,18 @@ async function createExpenseWithItems(userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, item_name, quantity, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
          RETURNING *`,
-        [expense.id, it.item_name ?? it.items_name ?? '', Math.max(1, Math.round(Number(it.quantity) || 1)), it.original_price, it.tax, it.total_price]
+        [
+          expense.id,
+          it.item_name ?? it.items_name ?? '',
+          Math.max(1, Math.round(Number(it.quantity) || 1)),
+          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
+          it.original_price,
+          it.tax,
+          it.total_price,
+        ]
       );
       savedItems.push(itRes.rows[0]);
     }
@@ -312,10 +320,18 @@ async function updateExpenseWithItems(expenseId, userId, data) {
     const savedItems = [];
     for (const it of data.items_line || []) {
       const itRes = await client.query(
-        `INSERT INTO expense_items (expense_id, item_name, quantity, original_price, tax, total_price)
-         VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO expense_items (expense_id, item_name, quantity, unit_price, original_price, tax, total_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
          RETURNING *`,
-        [expenseId, it.item_name, it.quantity, it.original_price, it.tax, it.total_price]
+        [
+          expenseId,
+          it.item_name,
+          it.quantity,
+          it.unit_price !== undefined && it.unit_price !== '' ? it.unit_price : null,
+          it.original_price,
+          it.tax,
+          it.total_price,
+        ]
       );
       savedItems.push(itRes.rows[0]);
     }

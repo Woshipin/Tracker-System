@@ -503,7 +503,8 @@ async function scanExpenseReceipt(buffer, mimeType) {
   "date": "YYYY-MM-DD",
   "time": "HH:MM:SS",
   "payment_method": "one of: cash, card, duitnow, bank_transfer, e_wallet, other",
-  "currency": "3-letter ISO currency code like MYR, SGD, USD",
+  "currency": "3-letter ISO currency code like MYR, SGD, USD, GBP, EUR, JPY, CNY",
+  "tax_relief_category": "auto-detect Malaysia LHDN tax relief tag: one of none, lifestyle, medical, education, childcare, sspn, sports, ev_charging",
   "original_total_price": number,
   "service_charge_rate": number,
   "service_charge": number,
@@ -511,21 +512,22 @@ async function scanExpenseReceipt(buffer, mimeType) {
   "total_tax": number,
   "other_charges": number,
   "total_price": number,
-  "notes": "structured multi-line sections containing ALL extra receipt info NOT stored in the main table columns (see Rule 9)",
+  "notes": "structured multi-line sections containing ALL extra receipt info NOT stored in the main table columns (see Rule 10)",
   "items_line": [
     { "items_name": "string", "quantity": number, "original_price": number, "tax": number, "total_price": number }
   ]
 }
-CRITICAL ACCURACY RULES (MUST FOLLOW FOR EVERY RECEIPT):
-1. DISCOUNTS & PROMOS: If a line item has a discount/promo/voucher right below it (e.g., item 18.50 followed by -5.55), subtract the discount so that the item's "original_price" is its NET unit price after discount (e.g., 12.95) and "total_price" is quantity * net unit price. NEVER output a discount as a positive item.
-2. SUBTOTAL ("original_total_price"): Must equal the receipt's NET Sub-Total after discounts and BEFORE service charge, tax, and rounding. The sum of (quantity * original_price) across items_line MUST equal original_total_price.
-3. SERVICE CHARGE & TAX: Put service charge (e.g. 10% SC) in "service_charge" and "service_charge_rate". Put SST/GST/VAT/Service Tax (e.g. 6% ST) in "total_tax" and "tax_rate". Do NOT put bill-level tax inside individual items_line "tax" (set item "tax" to 0 when tax is applied at bill level).
-4. ROUNDING & OTHER CHARGES ("other_charges"): Put receipt Rounding (can be negative, e.g., -0.02), delivery fee, packaging fee, or bill-level discount (negative) into "other_charges".
-5. GRAND TOTAL ("total_price"): Must ALWAYS equal the exact final "Total" / "Total Sales" / "Amount Paid" printed on the receipt. NEVER confuse "Previous balance", "Card balance", "Cash tendered", or "Change" with total_price.
-6. TAX-INCLUSIVE RECEIPTS: If prices already include tax and receipt says "Incl. Tax X", set original_total_price = total_price - total_tax - service_charge - other_charges so tax is NOT double-counted.
-7. MATH CHECK: original_total_price + service_charge + total_tax + other_charges MUST equal total_price.
-8. If date is missing use ${todayDate}. If time is missing use "".
-9. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the receipt that is NOT already in the table fields above (such as store branch/address, phone, VAT/GST/SSM registration number, receipt/invoice/order number, cashier/terminal/table number, card last 4 digits, approval/auth code, cash tendered & change, discounts/vouchers/loyalty points, warranty/return notes). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
+CRITICAL ACCURACY RULES (MUST FOLLOW FOR EVERY RECEIPT TYPE — DINING, GROCERIES, RETAIL, SHOPPING, E-COMMERCE, UTILITIES, FUEL, MEDICAL, TRAVEL):
+1. UNIT PRICE ("original_price"): MUST ALWAYS be the NET PER-UNIT price (NOT the line total when quantity > 1). Example: if receipt prints "2 x Latte  15.00", output quantity=2, original_price=7.50, total_price=15.00.
+2. WEIGHTED / FRACTIONAL ITEMS: For grocery/fresh items sold by weight (e.g. "0.45kg @ 12.00/kg = 5.40"), set quantity=1, original_price=5.40, total_price=5.40, and include weight in items_name (e.g. "chicken breast (0.45kg)").
+3. DISCOUNTS & PROMOS: If a line item has a discount/promo/voucher right below it (e.g., item 18.50 followed by -5.55), subtract the discount so that the item's "original_price" is its NET unit price after discount (e.g., 12.95) and "total_price" is quantity * net unit price. NEVER output a discount as a positive item.
+4. SUBTOTAL ("original_total_price"): Must equal the receipt's NET Sub-Total after discounts and BEFORE service charge, tax, and rounding. The sum of (quantity * original_price) across items_line MUST equal original_total_price.
+5. SERVICE CHARGE & TAX: Put service charge (e.g. 10% SC) in "service_charge" and "service_charge_rate". Put SST/GST/VAT/Service Tax (e.g. 6% ST) in "total_tax" and "tax_rate". Do NOT put bill-level tax inside individual items_line "tax" (set item "tax" to 0 when tax is applied at bill level).
+6. ROUNDING, DELIVERY & OTHER CHARGES ("other_charges"): Put receipt Rounding (can be negative, e.g., -0.02), shipping/delivery fee, platform fee, packaging fee, tip/gratuity, or bill-level discount (negative) into "other_charges".
+7. GRAND TOTAL ("total_price"): Must ALWAYS equal the exact final "Total" / "Total Sales" / "Amount Paid" printed on the receipt. NEVER confuse "Previous balance", "Card balance", "Cash tendered", or "Change" with total_price.
+8. TAX-INCLUSIVE RECEIPTS: If prices already include tax and receipt says "Incl. Tax X", set original_total_price = total_price - total_tax - service_charge - other_charges so tax is NOT double-counted.
+9. MATH CHECK & LHDN AUTO-TAG: original_total_price + service_charge + total_tax + other_charges MUST equal total_price. Auto-set "tax_relief_category" if eligible (books/internet/phone/computer -> lifestyle, clinic/hospital/pharmacy/dental -> medical, tuition/course -> education, gym/sports gear -> sports, EV charger -> ev_charging, else none). If date is missing use ${todayDate}. If time is missing use "".
+10. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the receipt that is NOT already in the table fields above (such as store branch/address, phone, VAT/GST/SSM registration number, receipt/invoice/order number, cashier/terminal/table number, card last 4 digits, approval/auth code, cash tendered & change, discounts/vouchers/loyalty points, warranty/return notes). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
 [Merchant Info]
 - Branch / Address: ...
 - Phone / Reg No: ...
@@ -596,12 +598,13 @@ async function scanIncomeSlip(buffer, mimeType) {
     { "items_name": "string", "quantity": number, "original_price": number, "tax": number, "total_price": number }
   ]
 }
-CRITICAL ACCURACY RULES:
-1. For payslips, "total_amount" MUST be the NET PAY (take-home pay after EPF/SOCSO/EIS/PCB deductions), NOT gross pay.
-2. For sales receipts or invoices with discounts/rounding, "total_amount" MUST be the exact final net amount received, and items_line unit prices should reflect net prices after discounts.
-3. For bank transfer slips, extract the exact transfer amount, reference number, date, and sender/recipient description.
-4. If date/time missing, use ${todayDate} and ${currentTime}.
-5. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the payslip, invoice, or transfer slip that is NOT already in the table columns (such as employer/sender name, bank name & masked account, pay period, gross pay, allowances, deductions like EPF/SOCSO/EIS/PCB, customer details, transfer channel/status, remarks). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
+CRITICAL ACCURACY RULES (UNIVERSAL FOR ALL INCOME DOCUMENTS — PAYSLIPS, FREELANCE INVOICES, SIDE HUSTLES/GIGS, OWN SALES/E-COMMERCE, BANK TRANSFERS, RENTAL, DIVIDENDS, REFUNDS):
+1. PAYSLIPS / SALARY (category="salary"): "total_amount" MUST be the NET PAY (take-home pay after EPF/KWSP, SOCSO/PERKESO, EIS, PCB/tax deductions), NOT gross pay. Put employer name in "income_name", pay period/reference in "reference", and full Gross Pay + Allowances + Statutory Deductions breakdown into sectioned "notes".
+2. FREELANCE / CONSULTING / SIDE HUSTLE / GIG PAYOUTS (category="freelance" or "business" or "other"): Put client/platform/project name in "income_name", invoice/payout ID in "reference", individual deliverables/services in "items_line" (with per-unit "original_price"), and platform fees/withholding tax in "notes". "total_amount" MUST be the exact net amount received.
+3. OWN SALES / POS / E-COMMERCE ORDERS (category="sales"): Put customer/order/platform summary in "income_name", order/receipt no in "reference", EVERY sold product in "items_line" with exact integer "quantity" and NET per-unit "original_price". "total_amount" MUST equal final net sales received.
+4. BANK TRANSFERS / DUITNOW / RENTAL / INVESTMENT / BONUS / REFUND: Extract exact credited amount as "total_amount", sender/description as "income_name", transaction/ref ID as "reference", and bank/account/channel details in "notes".
+5. UNIT PRICE: In "items_line", "original_price" MUST ALWAYS be per-unit net price (quantity * original_price + tax = total_price). If date/time missing, use ${todayDate} and ${currentTime}.
+6. STRUCTURED SECTIONED NOTES ("notes"): Capture ALL useful extra information printed on the document that is NOT already in the table columns (such as employer/sender/client name, bank name & masked account, pay period, gross pay, allowances, deductions like EPF/SOCSO/EIS/PCB, platform fees, customer details, transfer channel/status, remarks). Format cleanly with section headers and bullet points separated by blank lines (\\n\\n), NEVER cram into one line. Example format:
 [Payer / Employer Info]
 - Name / Company: ...
 - Bank / Account: ...

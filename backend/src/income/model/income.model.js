@@ -6,12 +6,17 @@ const { formatPgDate } = require('../../middleware/security');
 
 function toIncomeItemDto(it) {
   const itemName = String(it.item_name ?? it.items_name ?? '').toLowerCase();
+  const unitPrice =
+    it.unit_price !== null && it.unit_price !== undefined && it.unit_price !== ''
+      ? Number(it.unit_price)
+      : null;
   return {
     id: it.id,
     income_id: it.income_id,
     item_name: itemName,
     items_name: itemName,
     quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+    unit_price: unitPrice,
     original_price: Number(it.original_price || 0),
     tax: Number(it.tax || 0),
     total_price: Number(it.total_price || 0),
@@ -54,18 +59,42 @@ function normalizeIncomePayload(body = {}) {
     .filter((it) => String(it.item_name ?? it.items_name ?? it.itemName ?? '').trim().length > 0)
     .map((it) => {
       const qty = Math.max(1, Math.round(Number(it.quantity ?? 1) || 1));
-      const originalPrice = Math.max(0, Number(it.original_price ?? it.unitPrice ?? 0) || 0);
       const tax = Math.max(0, Number(it.tax ?? 0) || 0);
-      const computedTotal = Number((qty * originalPrice + tax).toFixed(2));
-      const totalPrice =
-        it.total_price !== undefined && it.total_price !== '' && Number(it.total_price) >= 0
+      const hasExplicitUnit =
+        (it.unit_price !== undefined && it.unit_price !== null && String(it.unit_price).trim() !== '') ||
+        (it.unitPrice !== undefined && it.unitPrice !== null && String(it.unitPrice).trim() !== '');
+      const hasExplicitTotal =
+        it.total_price !== undefined && it.total_price !== null && String(it.total_price).trim() !== '';
+
+      let unitPrice = null;
+      let originalPrice = 0;
+      let totalPrice = 0;
+
+      if (hasExplicitUnit) {
+        unitPrice = Math.max(0, Number(it.unit_price ?? it.unitPrice) || 0);
+        originalPrice = unitPrice;
+        totalPrice = hasExplicitTotal && Number(it.total_price) > 0
+          ? Number(Number(it.total_price).toFixed(2))
+          : Number((qty * unitPrice + tax).toFixed(2));
+      } else if (hasExplicitTotal && Number(it.total_price) >= 0 && (it.original_price === undefined || it.original_price === '' || Number(it.original_price) === 0)) {
+        totalPrice = Number(Math.max(0, Number(it.total_price) || 0).toFixed(2));
+        originalPrice = Number((Math.max(0, totalPrice - tax) / qty).toFixed(2));
+        unitPrice = null;
+      } else {
+        originalPrice = Math.max(0, Number(it.original_price ?? 0) || 0);
+        unitPrice = originalPrice > 0 ? Number(originalPrice.toFixed(2)) : null;
+        const computedTotal = Number((qty * originalPrice + tax).toFixed(2));
+        totalPrice = hasExplicitTotal && Number(it.total_price) >= 0
           ? Number(Number(it.total_price).toFixed(2))
           : computedTotal;
+      }
+
       const cleanName = String(it.item_name ?? it.items_name ?? it.itemName).trim().toLowerCase();
       return {
         item_name: cleanName,
         items_name: cleanName,
         quantity: qty,
+        unit_price: unitPrice !== null ? Number(unitPrice.toFixed(2)) : null,
         original_price: Number(originalPrice.toFixed(2)),
         tax: Number(tax.toFixed(2)),
         total_price: totalPrice,

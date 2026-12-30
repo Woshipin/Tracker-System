@@ -4,11 +4,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Camera, Plus, Pencil, Trash2, Eye, Upload } from 'lucide-react';
+import { Camera, Plus, Pencil, Trash2, Eye, Upload, Download } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
-import { fileToCompressedDataUrl } from '@/lib/imageUtils';
+import { fileToCompressedDataUrl, downloadDocumentImage } from '@/lib/imageUtils';
+import { DocumentImageLightbox } from '@/components/DocumentImageLightbox';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -28,9 +29,10 @@ interface IncomeLineItem {
   id?: string;
   items_name: string;
   quantity: number | string;
+  unit_price?: number | string | null;
   original_price: number | string;
   tax: number | string;
-  total_price: number;
+  total_price: number | string;
 }
 
 interface IncomeRecord {
@@ -80,6 +82,7 @@ export default function IncomePage() {
   const [page, setPage] = useState(1);
 
   const [viewRecord, setViewRecord] = useState<IncomeRecord | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string; fileName: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<IncomeRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -178,7 +181,7 @@ export default function IncomePage() {
       total_amount: '',
       notes: '',
       document_image: '',
-      items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
+      items_line: [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '' }],
     });
     setModalOpen(true);
   };
@@ -197,25 +200,50 @@ export default function IncomePage() {
       document_image: r.document_image || '',
       items_line:
         r.items_line.length > 0
-          ? r.items_line.map((it) => ({ ...it, items_name: formatLabel(it.items_name) }))
-          : [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
+          ? r.items_line.map((it) => ({
+              ...it,
+              unit_price: it.unit_price !== null && it.unit_price !== undefined ? it.unit_price : '',
+              items_name: formatLabel(it.items_name),
+            }))
+          : [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '' }],
     });
     setModalOpen(true);
   };
 
-  // 5. 更新明细行并自动计算总价（允许输入过程中删除 0）
+  // 5. 更新明细行（Unit Price 可选留空；填单价自动算 Total Price，也可直接填 Total Price）
   const updateItem = (idx: number, key: keyof IncomeLineItem, val: string) => {
     setForm((prev) => {
       const next = [...prev.items_line];
       const item = { ...next[idx] };
       if (key === 'items_name') item.items_name = val;
       if (key === 'quantity') item.quantity = val;
+      if (key === 'unit_price') {
+        item.unit_price = val;
+        item.original_price = val;
+      }
       if (key === 'original_price') item.original_price = val;
       if (key === 'tax') item.tax = val;
-      const qtyNum = Math.max(0, Number(item.quantity || 0));
-      const origNum = Number(item.original_price || 0);
+      if (key === 'total_price') item.total_price = val;
+
+      const qtyNum = Math.max(1, Number(item.quantity || 1));
       const taxNum = Number(item.tax || 0);
-      item.total_price = Number((qtyNum * origNum + taxNum).toFixed(2));
+      const hasUnit = String(item.unit_price ?? '').trim() !== '';
+
+      if (key === 'total_price') {
+        const totNum = Math.max(0, Number(val || 0));
+        item.original_price = Number((Math.max(0, totNum - taxNum) / qtyNum).toFixed(2));
+      } else if (hasUnit) {
+        const unitNum = Math.max(0, Number(item.unit_price || 0));
+        item.original_price = unitNum;
+        item.total_price = Number((qtyNum * unitNum + taxNum).toFixed(2));
+      } else if (String(item.total_price ?? '').trim() !== '') {
+        const totNum = Math.max(0, Number(item.total_price || 0));
+        item.original_price = Number((Math.max(0, totNum - taxNum) / qtyNum).toFixed(2));
+      } else {
+        item.original_price = 0;
+        item.total_price = taxNum > 0 ? Number(taxNum.toFixed(2)) : '';
+      }
+
       next[idx] = item;
       return { ...prev, items_line: next };
     });
@@ -269,6 +297,7 @@ export default function IncomePage() {
         items_line: validItems.map((it) => ({
           items_name: it.items_name.trim().toLowerCase(),
           quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+          unit_price: String(it.unit_price ?? '').trim() !== '' ? Number(it.unit_price) : null,
           original_price: Number(it.original_price || 0),
           tax: Number(it.tax || 0),
           total_price: Number(it.total_price || 0),
@@ -550,9 +579,42 @@ export default function IncomePage() {
               </div>
             </div>
 
-            {/* 单据图片展示框 */}
+            {/* 单据图片展示框（含 View 大图与 Download 按钮） */}
             <div className="space-y-2">
-              <div className="font-bold text-[#0F172A]">Document Image</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#0F172A]">Document Image</div>
+                {viewRecord.document_image && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: viewRecord.document_image || '',
+                          title: `Document Image · ${formatLabel(viewRecord.income_name)}`,
+                          fileName: `${viewRecord.income_name || 'income'}-${viewRecord.date || 'document'}`,
+                        })
+                      }
+                      className="btn-secondary py-1 px-2.5 text-[11px] inline-flex items-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadDocumentImage(
+                          viewRecord.document_image || '',
+                          `${viewRecord.income_name || 'income'}-${viewRecord.date || 'document'}`
+                        )
+                      }
+                      className="btn-secondary py-1 px-2.5 text-[11px] inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
                 {viewRecord.document_image ? (
                   <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 flex items-center justify-center overflow-hidden">
@@ -586,9 +648,9 @@ export default function IncomePage() {
                     <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E5E7EB]">
                       <tr>
                         <th className="px-3 py-2 font-semibold whitespace-nowrap">No</th>
-                        <th className="px-3 py-2 font-semibold">Items Name</th>
-                        <th className="px-3 py-2 font-semibold text-right">Quantity</th>
-                        <th className="px-3 py-2 font-semibold text-right">Original Price</th>
+                        <th className="px-3 py-2 font-semibold">Item Name</th>
+                        <th className="px-3 py-2 font-semibold text-right">Qty</th>
+                        <th className="px-3 py-2 font-semibold text-right">Unit Price</th>
                         <th className="px-3 py-2 font-semibold text-right">Tax</th>
                         <th className="px-3 py-2 font-semibold text-right">Total Price</th>
                       </tr>
@@ -600,13 +662,15 @@ export default function IncomePage() {
                           <td className="px-3 py-2 font-medium text-[#0F172A]">{formatLabel(it.items_name)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{it.quantity}</td>
                           <td className="px-3 py-2 text-right tabular-nums">
-                            {formatCurrency(it.original_price, viewRecord.currency)}
+                            {it.unit_price !== null && it.unit_price !== undefined
+                              ? formatCurrency(Number(it.unit_price), viewRecord.currency)
+                              : '—'}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums">
-                            {formatCurrency(it.tax, viewRecord.currency)}
+                            {formatCurrency(Number(it.tax || 0), viewRecord.currency)}
                           </td>
                           <td className="px-3 py-2 text-right font-bold tabular-nums">
-                            {formatCurrency(it.total_price, viewRecord.currency)}
+                            {formatCurrency(Number(it.total_price || 0), viewRecord.currency)}
                           </td>
                         </tr>
                       ))}
@@ -732,7 +796,7 @@ export default function IncomePage() {
           <div className="space-y-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-[#0F172A]">
-                Items Line (Optional For Multi-Product Sales: Items Name · Quantity · Original Price · Tax · Total Price)
+                Items Line (Optional: Item Name · Qty · Unit Price · Tax · Total Price)
               </span>
               <button
                 type="button"
@@ -741,7 +805,7 @@ export default function IncomePage() {
                     ...p,
                     items_line: [
                       ...p.items_line,
-                      { items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 },
+                      { items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '' },
                     ],
                   }))
                 }
@@ -756,7 +820,7 @@ export default function IncomePage() {
               {form.items_line.map((it, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
                   <div className="col-span-12 sm:col-span-4">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Items Name</label>
+                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Item Name</label>
                     <input
                       type="text"
                       value={it.items_name}
@@ -765,25 +829,27 @@ export default function IncomePage() {
                       className="ledger-input py-1.5 text-xs"
                     />
                   </div>
-                  <div className="col-span-4 sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Quantity</label>
+                  <div className="col-span-4 sm:col-span-1">
+                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Qty</label>
                     <input
                       type="number"
                       step="1"
                       min="1"
+                      placeholder="1"
                       value={it.quantity}
                       onChange={(e) => updateItem(idx, 'quantity', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
                     />
                   </div>
                   <div className="col-span-4 sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Original Price</label>
+                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Unit Price</label>
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="0.00"
-                      value={it.original_price}
-                      onChange={(e) => updateItem(idx, 'original_price', e.target.value)}
+                      min="0"
+                      placeholder="Optional"
+                      value={it.unit_price ?? ''}
+                      onChange={(e) => updateItem(idx, 'unit_price', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
                     />
                   </div>
@@ -792,15 +858,24 @@ export default function IncomePage() {
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="0.00"
+                      min="0"
+                      placeholder="Optional"
                       value={it.tax}
                       onChange={(e) => updateItem(idx, 'tax', e.target.value)}
                       className="ledger-input py-1.5 text-xs tabular-nums"
                     />
                   </div>
-                  <div className="col-span-10 sm:col-span-1 text-right">
-                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Total</label>
-                    <div className="font-bold tabular-nums text-[#059669] py-1.5">{it.total_price.toFixed(2)}</div>
+                  <div className="col-span-10 sm:col-span-2">
+                    <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Total Price</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={it.total_price}
+                      onChange={(e) => updateItem(idx, 'total_price', e.target.value)}
+                      className="ledger-input py-1.5 text-xs font-bold text-[#059669] tabular-nums"
+                    />
                   </div>
                   <div className="col-span-2 sm:col-span-1 flex justify-end pt-3">
                     {form.items_line.length > 1 && (
@@ -854,13 +929,42 @@ export default function IncomePage() {
                   />
                 </label>
                 {form.document_image && (
-                  <button
-                    type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, document_image: '' }))}
-                    className="btn-secondary py-1 px-2.5 text-[11px] text-[#DC2626]"
-                  >
-                    Remove
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: form.document_image,
+                          title: `Document Image · ${form.income_name || 'Income'}`,
+                          fileName: `${form.income_name || 'income'}-${form.date || 'document'}`,
+                        })
+                      }
+                      className="btn-secondary py-1 px-2.5 text-[11px] inline-flex items-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadDocumentImage(
+                          form.document_image,
+                          `${form.income_name || 'income'}-${form.date || 'document'}`
+                        )
+                      }
+                      className="btn-secondary py-1 px-2.5 text-[11px] inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, document_image: '' }))}
+                      className="btn-secondary py-1 px-2.5 text-[11px] text-[#DC2626]"
+                    >
+                      Remove
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -919,6 +1023,14 @@ export default function IncomePage() {
           await loadIncome(false);
           await refreshNotificationCount();
         }}
+      />
+
+      <DocumentImageLightbox
+        open={Boolean(lightboxImage)}
+        src={lightboxImage?.src || ''}
+        title={lightboxImage?.title || 'Document Image'}
+        fileName={lightboxImage?.fileName || 'income-document'}
+        onClose={() => setLightboxImage(null)}
       />
 
       <ConfirmDeleteModal

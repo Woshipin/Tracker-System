@@ -1,11 +1,13 @@
 /**
- * 文件说明：前端单据图片压缩与 Data URL 转换工具（兼顾清晰可读与数据库轻量存储）
+ * 文件说明：前端单据图片自适应压缩工具（专为 Neon 免费版 PostgreSQL 优化：保持单据文字清晰可读，同时将单张体积稳定控制在 ~60–110 KB，轻松容纳 1,000–4,000+ 张图片）
  */
+
+const MAX_DATA_URL_CHARS = 150000; // ~110 KB 二进制（Base64 约 150 KB 字符），1,000 张仅占 ~110–140 MB
 
 export async function fileToCompressedDataUrl(
   file: File,
-  maxDimension = 1400,
-  quality = 0.82
+  maxDimension = 960,
+  quality = 0.68
 ): Promise<string> {
   if (!file || !file.type.startsWith('image/')) {
     return '';
@@ -31,23 +33,61 @@ export async function fileToCompressedDataUrl(
     const { naturalWidth: w, naturalHeight: h } = img;
     if (!w || !h) return rawDataUrl;
 
-    const scale = Math.min(1, maxDimension / Math.max(w, h));
-    const targetW = Math.max(1, Math.round(w * scale));
-    const targetH = Math.max(1, Math.round(h * scale));
+    // 阶梯压缩：优先保持 960px 清晰度，若仍偏大则逐步降低质量/尺寸直到满足 Neon 轻量上限
+    const attempts: Array<{ dim: number; q: number }> = [
+      { dim: maxDimension, q: quality },
+      { dim: maxDimension, q: 0.56 },
+      { dim: 800, q: 0.5 },
+      { dim: 680, q: 0.45 },
+    ];
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return rawDataUrl;
+    let best = rawDataUrl;
+    for (const step of attempts) {
+      const scale = Math.min(1, step.dim / Math.max(w, h));
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
 
-    const compressed = canvas.toDataURL('image/jpeg', quality);
-    return compressed.length < rawDataUrl.length ? compressed : rawDataUrl;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const candidate = canvas.toDataURL('image/jpeg', step.q);
+      if (candidate.length < best.length) {
+        best = candidate;
+      }
+      if (best.length <= MAX_DATA_URL_CHARS) {
+        return best;
+      }
+    }
+
+    return best;
   } catch {
     return rawDataUrl;
   }
+}
+
+export function downloadDocumentImage(imageSrc: string, baseName = 'document') {
+  if (!imageSrc || typeof document === 'undefined') return;
+  const mimeMatch = imageSrc.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,/);
+  const rawExt = mimeMatch ? mimeMatch[1].toLowerCase() : 'jpg';
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  const safeBase =
+    String(baseName || 'document')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'document';
+
+  const link = document.createElement('a');
+  link.href = imageSrc;
+  link.download = `${safeBase}.${ext}`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }

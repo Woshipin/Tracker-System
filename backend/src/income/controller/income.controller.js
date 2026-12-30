@@ -159,8 +159,12 @@ async function aiScanIncome(req, res) {
     const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'income_ocr');
     const extracted = await scanIncomeSlip(req.file.buffer, req.file.mimetype);
 
+    const autoSave = String(req.body?.autoSave || 'true') === 'true';
+    // 预览模式（autoSave=false）前端已在本地压缩原图，仅在小图或 autoSave=true 时回传，避免响应体冗余膨胀
     const uploadedImageDataUrl =
-      req.file.buffer && String(req.file.mimetype || '').startsWith('image/')
+      req.file.buffer &&
+      String(req.file.mimetype || '').startsWith('image/') &&
+      (autoSave || req.file.buffer.length <= 200 * 1024)
         ? `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`
         : '';
 
@@ -174,7 +178,6 @@ async function aiScanIncome(req, res) {
     normalized.exchange_rate = fx.exchange_rate;
     normalized.base_amount_myr = fx.base_amount_myr;
 
-    const autoSave = String(req.body?.autoSave || 'true') === 'true';
     let savedIncome = null;
     if (autoSave) {
       const saved = await incomeDb.createIncomeRecord(req.user.id, normalized);

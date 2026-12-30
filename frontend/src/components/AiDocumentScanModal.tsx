@@ -16,9 +16,10 @@ import { useAlert } from '@/components/AlertProvider';
 export interface ScanLineItem {
   items_name: string;
   quantity: number | string;
+  unit_price?: number | string | null;
   original_price: number | string;
   tax: number | string;
-  total_price: number;
+  total_price: number | string;
 }
 
 export interface ScannedExpenseDraft {
@@ -236,6 +237,10 @@ export function AiDocumentScanModal({
           ? ext.items_line.map((it: any) => ({
               items_name: formatLabel(it.items_name || it.item_name || ''),
               quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+              unit_price:
+                it.unit_price !== null && it.unit_price !== undefined
+                  ? Number(it.unit_price)
+                  : Number(it.original_price || 0),
               original_price: Number(it.original_price || 0),
               tax: Number(it.tax || 0),
               total_price: Number(it.total_price || 0),
@@ -488,6 +493,8 @@ export function AiDocumentScanModal({
             items_line: validLines.map((it) => ({
               items_name: it.items_name.trim().toLowerCase(),
               quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+              unit_price:
+                String(it.original_price ?? '').trim() !== '' ? Number(it.original_price) : null,
               original_price: Number(it.original_price || 0),
               tax: Number(it.tax || 0),
               total_price: Number(it.total_price || 0),
@@ -570,6 +577,8 @@ export function AiDocumentScanModal({
             items_line: validLines.map((it) => ({
               items_name: it.items_name.trim().toLowerCase(),
               quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+              unit_price:
+                String(it.original_price ?? '').trim() !== '' ? Number(it.original_price) : null,
               original_price: Number(it.original_price || 0),
               tax: Number(it.tax || 0),
               total_price: Number(it.total_price || 0),
@@ -958,7 +967,7 @@ export function AiDocumentScanModal({
                                             </div>
                                             <div className="col-span-2">
                                               <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Original Price
+                                                Unit Price
                                               </label>
                                               <input
                                                 type="number"
@@ -1314,7 +1323,7 @@ export function AiDocumentScanModal({
                                   </div>
                                   <div>
                                     <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Original Price
+                                      Unit Price
                                     </label>
                                     <input
                                       type="number"
@@ -1594,7 +1603,7 @@ export function AiDocumentScanModal({
                                             </div>
                                             <div className="col-span-2">
                                               <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-1">
-                                                Original Price
+                                                Unit Price
                                               </label>
                                               <input
                                                 type="number"
@@ -1891,7 +1900,7 @@ export function AiDocumentScanModal({
                                   </div>
                                   <div>
                                     <label className="block text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-200/85 mb-0.5">
-                                      Original Price
+                                      Unit Price
                                     </label>
                                     <input
                                       type="number"
