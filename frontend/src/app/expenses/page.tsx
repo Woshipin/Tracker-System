@@ -3,11 +3,12 @@
  */
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic, Upload } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
+import { fileToCompressedDataUrl } from '@/lib/imageUtils';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -16,6 +17,7 @@ import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 import { VoiceQuickLogModal } from '@/components/VoiceQuickLogModal';
+import { AiDocumentScanModal } from '@/components/AiDocumentScanModal';
 import { FriendMultiSelect, FriendOptionItem } from '@/components/FriendMultiSelect';
 
 interface CategoryOption {
@@ -74,6 +76,7 @@ interface ExpenseRecord {
   base_amount_myr?: number;
   tax_relief_category?: string;
   notes: string;
+  document_image?: string;
   created_at?: string;
   updated_at?: string;
   items_line: ExpenseLineItem[];
@@ -92,14 +95,13 @@ function nowTimeStr() {
 export default function ExpensesPage() {
   const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // 1. 列表数据与服务端分页状态（支持 1M+ 级别数据）
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, total_pages: 1 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
 
   // 1b. 来自数据库的字典下拉数据（Category、Payment Method、Currency、LHDN Tag）
   const [dbCategories, setDbCategories] = useState<CategoryOption[]>([]);
@@ -153,6 +155,7 @@ export default function ExpensesPage() {
     other_charges: '',
     total_price: '',
     notes: '',
+    document_image: '',
     items_line: [
       { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
     ] as ExpenseLineItem[],
@@ -269,32 +272,7 @@ export default function ExpensesPage() {
     }
   }, []);
 
-  // 6. AI 收据图片 OCR 扫描
-  const handleAiScanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || scanning) return;
-    setScanning(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('autoSave', 'true');
-      const res = await apiRequest('/expenses/ai-scan', {
-        method: 'POST',
-        body: fd,
-        isFormData: true,
-      });
-      showSuccess('AI Receipt Scan Saved', res.message);
-      await refreshUser();
-      await loadExpenses(false);
-    } catch (err: any) {
-      showError('AI Receipt Scan Failed', err.message);
-    } finally {
-      setScanning(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-
-  // 7. 打开新增 / 编辑弹窗
+  // 6. 打开新增 / 编辑弹窗
   const openAddModal = () => {
     setEditingId(null);
     setFormErrors({});
@@ -315,6 +293,7 @@ export default function ExpensesPage() {
       other_charges: '',
       total_price: '',
       notes: '',
+      document_image: '',
       items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
@@ -340,6 +319,7 @@ export default function ExpensesPage() {
       other_charges: exp.other_charges ? String(exp.other_charges) : '',
       total_price: String(exp.total_price),
       notes: exp.notes || '',
+      document_image: exp.document_image || '',
       items_line:
         exp.items_line.length > 0
           ? exp.items_line.map((it) => ({
@@ -447,7 +427,8 @@ export default function ExpensesPage() {
         service_charge: computedServiceCharge,
         other_charges: computedOtherCharges,
         total_price: computedGrandTotal,
-        notes: form.notes.trim().toLowerCase(),
+        notes: form.notes.trim(),
+        document_image: form.document_image || '',
         items_line: validItemsPreview.map((it) => ({
           items_name: it.items_name.trim().toLowerCase(),
           quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
@@ -585,7 +566,7 @@ export default function ExpensesPage() {
   return (
     <AppShell
       title="Expense Tracker"
-      subtitle="Full Expense Ledger With Items Line, AI Receipt Scan & Friend Split Tagging"
+      subtitle="Full Expense Ledger With Items Line, AI Document Scan & Friend Split Tagging"
       requiredPageKey="expenses"
     >
       <div className="space-y-4">
@@ -631,28 +612,18 @@ export default function ExpensesPage() {
           refreshing={refreshing}
           bottomLeftSlot={
             <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,application/pdf"
-                onChange={handleAiScanFile}
-                className="hidden"
-              />
               <button type="button" onClick={openAddModal} className="btn-primary py-2 text-xs">
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Expense</span>
               </button>
-              <LoadingButton
+              <button
                 type="button"
-                variant="secondary"
-                loading={scanning}
-                loadingText="Scanning..."
-                onClick={() => fileInputRef.current?.click()}
-                className="py-2 text-xs"
+                onClick={() => setScanModalOpen(true)}
+                className="btn-secondary py-2 text-xs"
               >
                 <Camera className="w-3.5 h-3.5" />
-                <span>AI Receipt Scan</span>
-              </LoadingButton>
+                <span>AI Document Scan</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setVoiceModalOpen(true)}
@@ -854,10 +825,6 @@ export default function ExpensesPage() {
                 <span className="text-[#64748B]">Entry Source</span>
                 <span>{formatLabel(viewExpense.entry_source)}</span>
               </div>
-              <div className="flex justify-between gap-2 sm:col-span-2">
-                <span className="text-[#64748B]">Notes</span>
-                <span className="text-right break-words">{viewExpense.notes ? viewExpense.notes : '—'}</span>
-              </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Created At</span>
                 <span className="tabular-nums">{viewExpense.created_at ? formatDateTime(viewExpense.created_at) : '—'}</span>
@@ -865,6 +832,34 @@ export default function ExpensesPage() {
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Updated At</span>
                 <span className="tabular-nums">{viewExpense.updated_at ? formatDateTime(viewExpense.updated_at) : '—'}</span>
+              </div>
+            </div>
+
+            {/* 单据图片展示框 */}
+            <div className="space-y-2">
+              <div className="font-bold text-[#0F172A]">Document Image</div>
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                {viewExpense.document_image ? (
+                  <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={viewExpense.document_image}
+                      alt={formatLabel(viewExpense.items_name) || 'Expense Document'}
+                      className="max-h-80 w-full object-contain rounded"
+                    />
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-[#64748B] border border-dashed border-[#CBD5E1] rounded-lg">
+                    No Document Image Attached.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 完整分组 Notes 展示框 */}
+            <div className="space-y-2">
+              <div className="font-bold text-[#0F172A]">Notes</div>
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#0F172A] whitespace-pre-wrap break-words leading-relaxed">
+                {viewExpense.notes ? viewExpense.notes : '—'}
               </div>
             </div>
 
@@ -1485,14 +1480,63 @@ export default function ExpensesPage() {
             </div>
           </div>
 
+          {/* 单据图片上传与预览框 */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-[#334155]">Document Image</label>
+              <div className="flex items-center gap-2">
+                <label className="btn-secondary py-1 px-2.5 text-[11px] cursor-pointer inline-flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{form.document_image ? 'Replace Image' : 'Upload Image'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const f = ev.target.files?.[0];
+                      if (!f) return;
+                      const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
+                      if (dataUrl) setForm((prev) => ({ ...prev, document_image: dataUrl }));
+                      ev.target.value = '';
+                    }}
+                  />
+                </label>
+                {form.document_image && (
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, document_image: '' }))}
+                    className="btn-secondary py-1 px-2.5 text-[11px] text-[#DC2626]"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+              {form.document_image ? (
+                <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={form.document_image}
+                    alt="Document Preview"
+                    className="max-h-56 w-full object-contain rounded"
+                  />
+                </div>
+              ) : (
+                <div className="py-5 text-center text-[#64748B] border border-dashed border-[#CBD5E1] rounded-lg">
+                  No image attached. Click &ldquo;Upload Image&rdquo; to attach a receipt or invoice photo.
+                </div>
+              )}
+            </div>
+          </div>
+
           <div>
             <label className="block font-semibold text-[#334155] mb-1">Notes</label>
             <textarea
-              rows={2}
+              rows={6}
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="Optional Notes..."
-              className="ledger-input"
+              placeholder="Optional Notes (e.g. [Merchant Info], [Receipt Details], [Payment & Discounts])..."
+              className="ledger-input min-h-[145px] leading-relaxed whitespace-pre-wrap"
             />
           </div>
 
@@ -1540,12 +1584,27 @@ export default function ExpensesPage() {
             other_charges: '',
             total_price: String(parsed.total_price || ''),
             notes: parsed.notes || '',
+            document_image: '',
             items_line:
               Array.isArray(parsed.items_line) && parsed.items_line.length > 0
                 ? parsed.items_line.map((it: any) => ({ ...it, items_name: formatLabel(it.items_name) }))
                 : [{ items_name: formatLabel(parsed.items_name), quantity: 1, original_price: parsed.total_price || 0, tax: 0, total_price: parsed.total_price || 0 }],
           });
           setModalOpen(true);
+        }}
+      />
+
+      <AiDocumentScanModal
+        open={scanModalOpen}
+        mode="expense"
+        currency={cur}
+        categories={dbCategories}
+        paymentMethods={dbPaymentMethods}
+        onClose={() => setScanModalOpen(false)}
+        onQuotaUpdated={refreshUser}
+        onSubmitted={async () => {
+          await loadExpenses(false);
+          await refreshNotificationCount();
         }}
       />
 

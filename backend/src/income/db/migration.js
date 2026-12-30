@@ -26,6 +26,7 @@ async function runIncomeMigration() {
         total_tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
         currency VARCHAR(10) NOT NULL DEFAULT 'MYR',
         notes TEXT NOT NULL DEFAULT '',
+        document_image TEXT NOT NULL DEFAULT '',
         entry_source VARCHAR(40) NOT NULL DEFAULT 'manual',
         exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 1.000000,
         base_amount_myr NUMERIC(12, 2) NOT NULL DEFAULT 0,
@@ -58,7 +59,7 @@ async function runIncomeMigration() {
     const expectedIncOrder = [
       'id', 'user_id', 'income_name', 'category', 'reference', 'date', 'time',
       'total_amount', 'original_total_price', 'total_tax', 'currency', 'notes',
-      'entry_source', 'exchange_rate', 'base_amount_myr', 'created_at', 'updated_at',
+      'document_image', 'entry_source', 'exchange_rate', 'base_amount_myr', 'created_at', 'updated_at',
     ];
     const expectedItemOrder = [
       'id', 'income_id', 'item_name', 'quantity', 'original_price', 'tax', 'total_price', 'created_at',
@@ -88,6 +89,7 @@ async function runIncomeMigration() {
         : itemSet.has('items_name')
           ? 'items_name'
           : "''";
+      const docImgExpr = incSet.has('document_image') ? 'document_image' : "''";
 
       await client.query(`
         CREATE TABLE income_records_aligned (
@@ -115,12 +117,12 @@ async function runIncomeMigration() {
         INSERT INTO income_records_aligned (
           id, user_id, income_name, category, reference, date, time,
           total_amount, original_total_price, total_tax, currency, notes,
-          entry_source, exchange_rate, base_amount_myr, created_at, updated_at
+          document_image, entry_source, exchange_rate, base_amount_myr, created_at, updated_at
         )
         SELECT
           id, user_id, income_name, category, reference, ${dateExpr}, ${timeExpr},
           total_amount, original_total_price, total_tax, currency, notes,
-          ${srcExpr}, exchange_rate,
+          ${docImgExpr}, ${srcExpr}, exchange_rate,
           CASE WHEN base_amount_myr = 0 AND total_amount > 0 THEN total_amount ELSE base_amount_myr END,
           created_at, updated_at
         FROM income_records;
@@ -162,6 +164,7 @@ async function runIncomeMigration() {
     }
 
     // 3. 建立百万级查询复合索引与 GIN 全文索引
+    await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
     await client.query('DROP INDEX IF EXISTS idx_income_user_date;');
     await client.query('CREATE INDEX IF NOT EXISTS idx_income_user_date ON income_records(user_id, date DESC, created_at DESC);');
     await client.query('CREATE INDEX IF NOT EXISTS idx_income_user_cat ON income_records(user_id, category);');

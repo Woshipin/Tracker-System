@@ -42,6 +42,7 @@ async function runExpensesMigration() {
         other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0,
         total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
         notes TEXT NOT NULL DEFAULT '',
+        document_image TEXT NOT NULL DEFAULT '',
         entry_source VARCHAR(40) NOT NULL DEFAULT 'manual',
         exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 1.000000,
         base_amount_myr NUMERIC(12, 2) NOT NULL DEFAULT 0,
@@ -71,6 +72,7 @@ async function runExpensesMigration() {
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge_rate NUMERIC(6, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS service_charge NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS other_charges NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
 
     // 2. 创建百万级数据复合索引（含 Keyset Cursor 游标索引、LHDN 税务标签索引与全文搜索索引）
     await client.query('DROP INDEX IF EXISTS idx_expenses_user_date;');

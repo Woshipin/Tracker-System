@@ -36,6 +36,7 @@ function toIncomeDto(row) {
     total_tax: Number(row.total_tax || 0),
     currency: String(row.currency || 'MYR').toUpperCase(),
     notes: String(row.notes || ''),
+    document_image: String(row.document_image || ''),
     entry_source: String(row.entry_source || 'manual').toLowerCase(),
     exchange_rate: Number(row.exchange_rate || 1),
     base_amount_myr: Number(baseMyr.toFixed(2)),
@@ -104,7 +105,11 @@ function normalizeIncomePayload(body = {}) {
     original_total_price: Number(originalTotalPrice.toFixed(2)),
     total_tax: Number(totalTax.toFixed(2)),
     currency: String(body.currency || 'MYR').trim().toUpperCase(),
-    notes: String(body.notes || '').trim().toLowerCase(),
+    notes: String(body.notes || '').trim(),
+    document_image:
+      body.document_image !== undefined || body.documentImage !== undefined
+        ? String(body.document_image ?? body.documentImage ?? '').trim()
+        : undefined,
     entry_source: String(body.entry_source ?? body.entrySource ?? body.source ?? 'manual')
       .trim()
       .toLowerCase()

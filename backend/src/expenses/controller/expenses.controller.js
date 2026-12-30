@@ -4,7 +4,7 @@
 
 const expensesDb = require('../db/expenses.db');
 const { toExpenseDto, normalizeExpensePayload } = require('../model/expenses.model');
-const { assertAndConsumeAiQuota, scanExpenseReceipt } = require('../../services/gemini.service');
+const { assertAndConsumeAiQuota, scanExpenseReceipt, transcribeVoiceAudio } = require('../../services/gemini.service');
 const { parseQuickTransactionText } = require('../services/quickParser.service');
 const { convertToMyr } = require('../../fx/services/fx.service');
 const { cacheSet, cacheDelPrefix, cacheGetOrLoad } = require('../../config/cache');
@@ -183,8 +183,14 @@ async function aiScanExpense(req, res) {
     const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'expense_ocr');
     const extracted = await scanExpenseReceipt(req.file.buffer, req.file.mimetype);
 
+    const uploadedImageDataUrl =
+      req.file.buffer && String(req.file.mimetype || '').startsWith('image/')
+        ? `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`
+        : '';
+
     const normalized = normalizeExpensePayload({
       ...extracted,
+      document_image: uploadedImageDataUrl,
       entry_source: 'ai_scan',
       currency: extracted.currency || req.user.currency || 'MYR',
     });
@@ -268,6 +274,45 @@ async function quickParseExpense(req, res) {
   }
 }
 
+// 7. 任意语言语音录音转写 + 智能解析（支持全球任意语言与混合语种）
+async function voiceTranscribeExpense(req, res) {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'Please Record Audio First.' });
+    }
+    const ai = await transcribeVoiceAudio(req.file.buffer, req.file.mimetype, 'expense');
+    if (!ai || !ai.transcript) {
+      return res.status(422).json({
+        error: 'Could Not Transcribe Audio Clearly. Please Speak Closer To Microphone Or Type Below.',
+      });
+    }
+
+    const total = Number(ai.total_price || 0);
+    const parsed =
+      total > 0
+        ? normalizeExpensePayload({
+            ...ai,
+            entry_source: 'voice_whatsapp',
+            currency: ai.currency || req.user.currency || 'MYR',
+            notes: `voice transcript: ${ai.transcript.slice(0, 180)}`,
+          })
+        : await parseQuickTransactionText(ai.transcript, 'expense');
+
+    const fx = await convertToMyr(parsed.total_price || 0, parsed.currency || req.user.currency || 'MYR');
+    parsed.exchange_rate = fx.exchange_rate;
+    parsed.base_amount_myr = fx.base_amount_myr;
+
+    return res.json({
+      message: 'Voice Transcribed Successfully.',
+      transcript: ai.transcript,
+      detected_language: ai.detected_language || 'auto',
+      parsed: parsed.total_price > 0 ? parsed : null,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Transcribe Voice Audio.');
+  }
+}
+
 module.exports = {
   listExpenses,
   createExpense,
@@ -275,4 +320,5 @@ module.exports = {
   removeExpense,
   aiScanExpense,
   quickParseExpense,
+  voiceTranscribeExpense,
 };

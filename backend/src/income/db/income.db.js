@@ -150,9 +150,9 @@ async function createIncomeRecord(userId, data) {
       `INSERT INTO income_records (
          user_id, income_name, category, reference, date, time,
          total_amount, original_total_price, total_tax, currency, notes,
-         entry_source, exchange_rate, base_amount_myr
+         document_image, entry_source, exchange_rate, base_amount_myr
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        RETURNING *`,
       [
         userId,
@@ -166,6 +166,7 @@ async function createIncomeRecord(userId, data) {
         data.total_tax,
         data.currency || 'MYR',
         data.notes || '',
+        data.document_image || '',
         data.entry_source || data.source || 'manual',
         Number(data.exchange_rate || 1),
         Number(data.base_amount_myr || data.total_amount || 0),
@@ -219,11 +220,12 @@ async function updateIncomeRecord(id, userId, data) {
            total_tax = $8,
            currency = $9,
            notes = $10,
-           entry_source = $11,
-           exchange_rate = $12,
-           base_amount_myr = $13,
+           document_image = $11,
+           entry_source = $12,
+           exchange_rate = $13,
+           base_amount_myr = $14,
            updated_at = NOW()
-       WHERE id = $14 AND user_id = $15
+       WHERE id = $15 AND user_id = $16
        RETURNING *`,
       [
         data.income_name || existing.rows[0].income_name,
@@ -236,6 +238,7 @@ async function updateIncomeRecord(id, userId, data) {
         data.total_tax,
         data.currency || existing.rows[0].currency,
         data.notes ?? existing.rows[0].notes,
+        data.document_image !== undefined ? data.document_image : (existing.rows[0].document_image || ''),
         data.entry_source || existing.rows[0].entry_source || 'manual',
         Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
         Number(data.base_amount_myr || data.total_amount || existing.rows[0].base_amount_myr || 0),

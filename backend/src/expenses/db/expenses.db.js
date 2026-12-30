@@ -194,9 +194,9 @@ async function createExpenseWithItems(userId, data) {
          user_id, item_name, category, payment_method, date, time,
          currency, tax_relief_category, original_total_price, tax_rate, total_tax,
          service_charge_rate, service_charge, other_charges, total_price,
-         notes, entry_source, exchange_rate, base_amount_myr
+         notes, document_image, entry_source, exchange_rate, base_amount_myr
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        RETURNING *`,
       [
         userId,
@@ -215,6 +215,7 @@ async function createExpenseWithItems(userId, data) {
         Number(data.other_charges || 0),
         data.total_price,
         data.notes || '',
+        data.document_image || '',
         data.entry_source || data.source || 'manual',
         Number(data.exchange_rate || 1),
         Number(data.base_amount_myr || data.total_price || 0),
@@ -275,11 +276,12 @@ async function updateExpenseWithItems(expenseId, userId, data) {
            other_charges = $13,
            total_price = $14,
            notes = $15,
-           entry_source = $16,
-           exchange_rate = $17,
-           base_amount_myr = $18,
+           document_image = $16,
+           entry_source = $17,
+           exchange_rate = $18,
+           base_amount_myr = $19,
            updated_at = NOW()
-       WHERE id = $19 AND user_id = $20
+       WHERE id = $20 AND user_id = $21
        RETURNING *`,
       [
         data.item_name || existing.rows[0].item_name,
@@ -297,6 +299,7 @@ async function updateExpenseWithItems(expenseId, userId, data) {
         Number(data.other_charges || 0),
         data.total_price,
         data.notes ?? existing.rows[0].notes,
+        data.document_image !== undefined ? data.document_image : (existing.rows[0].document_image || ''),
         data.entry_source || existing.rows[0].entry_source || 'manual',
         Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
         Number(data.base_amount_myr || data.total_price || existing.rows[0].base_amount_myr || 0),

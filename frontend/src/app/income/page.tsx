@@ -3,11 +3,12 @@
  */
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Plus, Pencil, Trash2, Eye, Repeat, Play, Pause } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Camera, Plus, Pencil, Trash2, Eye, Upload } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
+import { fileToCompressedDataUrl } from '@/lib/imageUtils';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -15,6 +16,7 @@ import { PaginationBar } from '@/components/Pagination';
 import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
+import { AiDocumentScanModal } from '@/components/AiDocumentScanModal';
 
 interface IncomeCategoryOption {
   id: string;
@@ -47,6 +49,7 @@ interface IncomeRecord {
   exchange_rate?: number;
   base_amount_myr?: number;
   notes: string;
+  document_image?: string;
   created_at?: string;
   updated_at?: string;
   items_line: IncomeLineItem[];
@@ -59,7 +62,6 @@ function nowTimeStr() {
 export default function IncomePage() {
   const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
-  const fileRef = useRef<HTMLInputElement | null>(null);
 
   // 1. 列表与服务端分页状态
   const [records, setRecords] = useState<IncomeRecord[]>([]);
@@ -67,7 +69,7 @@ export default function IncomePage() {
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, total_pages: 1 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -85,20 +87,6 @@ export default function IncomePage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-
-  // 1b. 固定月薪 / 周期性收入规则状态
-  const [fixedIncomeRules, setFixedIncomeRules] = useState<any[]>([]);
-  const [fixedModalOpen, setFixedModalOpen] = useState(false);
-  const [savingFixed, setSavingFixed] = useState(false);
-  const [fixedBusyId, setFixedBusyId] = useState<string | null>(null);
-  const [fixedForm, setFixedForm] = useState({
-    title: 'Monthly Salary',
-    category: 'salary',
-    amount: '',
-    frequency: 'monthly',
-    next_run_date: new Date().toISOString().slice(0, 10),
-    notes: '',
-  });
   const [form, setForm] = useState({
     income_name: '',
     category: 'sales',
@@ -107,6 +95,7 @@ export default function IncomePage() {
     time: nowTimeStr(),
     total_amount: '',
     notes: '',
+    document_image: '',
     items_line: [
       { items_name: '', quantity: 1, original_price: 0, tax: 0, total_price: 0 },
     ] as IncomeLineItem[],
@@ -144,12 +133,10 @@ export default function IncomePage() {
         if (startDate) qs.set('startDate', startDate);
         if (endDate) qs.set('endDate', endDate);
 
-        const [res, recRes] = await Promise.all([
-          apiRequest<{ income: IncomeRecord[]; pagination: any }>(`/income?${qs.toString()}`),
-          apiRequest<{ rules: any[] }>('/recurring?entry_type=income').catch(() => ({ rules: [] })),
-        ]);
+        const res = await apiRequest<{ income: IncomeRecord[]; pagination: any }>(
+          `/income?${qs.toString()}`
+        );
         setRecords(res.income || []);
-        setFixedIncomeRules((recRes.rules || []).filter((r: any) => r.entry_type === 'income'));
         if (res.pagination) setPagination(res.pagination);
         if (showToast) showSuccess('Income Refreshed', 'Income Records Synced With Database.');
       } catch (err: any) {
@@ -178,32 +165,7 @@ export default function IncomePage() {
     return () => window.removeEventListener('tracker:ledger-updated', onAiUpdated);
   }, [loadIncome]);
 
-  // 3. AI 收入单据扫描
-  const handleAiScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || scanning) return;
-    setScanning(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('autoSave', 'true');
-      const res = await apiRequest('/income/ai-scan', {
-        method: 'POST',
-        body: fd,
-        isFormData: true,
-      });
-      showSuccess('AI Income Slip Saved', res.message);
-      await refreshUser();
-      await loadIncome(false);
-    } catch (err: any) {
-      showError('AI Slip Scan Failed', err.message);
-    } finally {
-      setScanning(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
-  };
-
-  // 4. 打开新增 / 编辑弹窗
+  // 3. 打开新增 / 编辑弹窗
   const openAdd = () => {
     setEditingId(null);
     setErrors({});
@@ -215,6 +177,7 @@ export default function IncomePage() {
       time: nowTimeStr(),
       total_amount: '',
       notes: '',
+      document_image: '',
       items_line: [{ items_name: '', quantity: 1, original_price: '', tax: '', total_price: 0 }],
     });
     setModalOpen(true);
@@ -231,6 +194,7 @@ export default function IncomePage() {
       time: r.time || nowTimeStr(),
       total_amount: String(r.total_amount),
       notes: r.notes || '',
+      document_image: r.document_image || '',
       items_line:
         r.items_line.length > 0
           ? r.items_line.map((it) => ({ ...it, items_name: formatLabel(it.items_name) }))
@@ -300,7 +264,8 @@ export default function IncomePage() {
         original_total_price: validItems.length > 0 ? itemsOriginalSum : Number(form.total_amount || 0),
         total_tax: validItems.length > 0 ? itemsTaxSum : 0,
         total_amount: validItems.length > 0 ? itemsGrandTotal : Number(form.total_amount || 0),
-        notes: form.notes.trim().toLowerCase(),
+        notes: form.notes.trim(),
+        document_image: form.document_image || '',
         items_line: validItems.map((it) => ({
           items_name: it.items_name.trim().toLowerCase(),
           quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
@@ -349,7 +314,7 @@ export default function IncomePage() {
   return (
     <AppShell
       title="Income Records"
-      subtitle="Track Product Sales & Income With Multi-Item Lines And AI Slip Scan"
+      subtitle="Track Product Sales & Income With Multi-Item Lines And AI Document Scan"
       requiredPageKey="income"
     >
       <div className="space-y-4">
@@ -394,131 +359,21 @@ export default function IncomePage() {
           refreshing={refreshing}
           bottomLeftSlot={
             <>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*,application/pdf"
-                onChange={handleAiScan}
-                className="hidden"
-              />
               <button type="button" onClick={openAdd} className="btn-primary py-2 text-xs">
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Income</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setFixedForm({
-                    title: 'Monthly Salary',
-                    category: 'salary',
-                    amount: '',
-                    frequency: 'monthly',
-                    next_run_date: new Date().toISOString().slice(0, 10),
-                    notes: '',
-                  });
-                  setFixedModalOpen(true);
-                }}
+                onClick={() => setScanModalOpen(true)}
                 className="btn-secondary py-2 text-xs"
               >
-                <Repeat className="w-3.5 h-3.5" />
-                <span>Set Fixed Salary</span>
-              </button>
-              <LoadingButton
-                type="button"
-                variant="secondary"
-                loading={scanning}
-                loadingText="Scanning..."
-                onClick={() => fileRef.current?.click()}
-                className="py-2 text-xs"
-              >
                 <Camera className="w-3.5 h-3.5" />
-                <span>AI Slip Scan</span>
-              </LoadingButton>
+                <span>AI Document Scan</span>
+              </button>
             </>
           }
         />
-
-        {/* 固定月收入 / 自动发薪规则卡片 */}
-        {fixedIncomeRules.length > 0 && (
-          <div className="ledger-card p-4 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Repeat className="w-4 h-4 text-[#059669]" />
-                <span className="font-display font-bold text-xs text-[#0F172A]">
-                  Fixed Recurring Income ({fixedIncomeRules.filter((r) => r.status === 'active').length} Active)
-                </span>
-              </div>
-              <span className="text-[11px] text-[#64748B]">
-                Auto-records on schedule · Add extra freelance/bonus anytime with Add Income
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {fixedIncomeRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[#0F172A] truncate">
-                      {formatLabel(rule.rule_name || rule.title)}
-                    </div>
-                    <div className="text-[11px] text-[#059669] font-bold tabular-nums">
-                      + {formatCurrency(rule.amount, rule.currency || 'MYR')} / {formatLabel(rule.frequency)}
-                    </div>
-                    <div className="text-[10px] text-[#64748B]">
-                      Next: {formatDate(rule.next_run_date)} · {rule.status === 'active' ? 'Active' : 'Paused'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={fixedBusyId === rule.id}
-                      onClick={async () => {
-                        setFixedBusyId(rule.id);
-                        try {
-                          await apiRequest(`/recurring/${rule.id}/run-now`, { method: 'POST' });
-                          showSuccess('Income Recorded', `${formatLabel(rule.rule_name || rule.title)} added to Income Records.`);
-                          await loadIncome(false);
-                        } catch (err: any) {
-                          showError('Record Failed', err.message);
-                        } finally {
-                          setFixedBusyId(null);
-                        }
-                      }}
-                      className="btn-secondary py-1 px-2 text-[11px]"
-                      title="Record Now"
-                    >
-                      <Play className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={fixedBusyId === rule.id}
-                      onClick={async () => {
-                        setFixedBusyId(rule.id);
-                        try {
-                          const nextStatus = rule.status === 'active' ? 'paused' : 'active';
-                          await apiRequest(`/recurring/${rule.id}`, {
-                            method: 'PUT',
-                            body: { status: nextStatus },
-                          });
-                          await loadIncome(false);
-                        } catch (err: any) {
-                          showError('Update Failed', err.message);
-                        } finally {
-                          setFixedBusyId(null);
-                        }
-                      }}
-                      className="btn-secondary py-1 px-2 text-[11px]"
-                      title={rule.status === 'active' ? 'Pause Rule' : 'Resume Rule'}
-                    >
-                      {rule.status === 'active' ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
         {/* 收入数据主表 */}
         <div className="ledger-card overflow-hidden">
@@ -685,10 +540,6 @@ export default function IncomePage() {
                 <span className="text-[#64748B]">Entry Source</span>
                 <span>{formatLabel(viewRecord.entry_source || viewRecord.source || 'manual')}</span>
               </div>
-              <div className="flex justify-between gap-2 sm:col-span-2">
-                <span className="text-[#64748B]">Notes</span>
-                <span className="text-right break-words">{viewRecord.notes ? viewRecord.notes : '—'}</span>
-              </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Created At</span>
                 <span className="tabular-nums">{viewRecord.created_at ? formatDateTime(viewRecord.created_at) : '—'}</span>
@@ -696,6 +547,34 @@ export default function IncomePage() {
               <div className="flex justify-between gap-2">
                 <span className="text-[#64748B]">Updated At</span>
                 <span className="tabular-nums">{viewRecord.updated_at ? formatDateTime(viewRecord.updated_at) : '—'}</span>
+              </div>
+            </div>
+
+            {/* 单据图片展示框 */}
+            <div className="space-y-2">
+              <div className="font-bold text-[#0F172A]">Document Image</div>
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                {viewRecord.document_image ? (
+                  <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={viewRecord.document_image}
+                      alt={formatLabel(viewRecord.income_name) || 'Income Document'}
+                      className="max-h-80 w-full object-contain rounded"
+                    />
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-[#64748B] border border-dashed border-[#CBD5E1] rounded-lg">
+                    No Document Image Attached.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 完整分组 Notes 展示框 */}
+            <div className="space-y-2">
+              <div className="font-bold text-[#0F172A]">Notes</div>
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#0F172A] whitespace-pre-wrap break-words leading-relaxed">
+                {viewRecord.notes ? viewRecord.notes : '—'}
               </div>
             </div>
 
@@ -953,14 +832,63 @@ export default function IncomePage() {
             )}
           </div>
 
+          {/* 单据图片上传与预览框 */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-[#334155]">Document Image</label>
+              <div className="flex items-center gap-2">
+                <label className="btn-secondary py-1 px-2.5 text-[11px] cursor-pointer inline-flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{form.document_image ? 'Replace Image' : 'Upload Image'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const f = ev.target.files?.[0];
+                      if (!f) return;
+                      const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
+                      if (dataUrl) setForm((prev) => ({ ...prev, document_image: dataUrl }));
+                      ev.target.value = '';
+                    }}
+                  />
+                </label>
+                {form.document_image && (
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, document_image: '' }))}
+                    className="btn-secondary py-1 px-2.5 text-[11px] text-[#DC2626]"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+              {form.document_image ? (
+                <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={form.document_image}
+                    alt="Document Preview"
+                    className="max-h-56 w-full object-contain rounded"
+                  />
+                </div>
+              ) : (
+                <div className="py-5 text-center text-[#64748B] border border-dashed border-[#CBD5E1] rounded-lg">
+                  No image attached. Click &ldquo;Upload Image&rdquo; to attach a payslip, invoice, or transfer slip.
+                </div>
+              )}
+            </div>
+          </div>
+
           <div>
             <label className="block font-semibold text-[#334155] mb-1">Notes</label>
             <textarea
-              rows={2}
+              rows={6}
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="Optional Notes..."
-              className="ledger-input"
+              placeholder="Optional Notes (e.g. [Payer / Employer Info], [Document Breakdown], [Additional Details])..."
+              className="ledger-input min-h-[145px] leading-relaxed whitespace-pre-wrap"
             />
           </div>
 
@@ -980,123 +908,18 @@ export default function IncomePage() {
         </form>
       </Modal>
 
-      <Modal
-        open={fixedModalOpen}
-        onClose={() => setFixedModalOpen(false)}
-        title="Set Fixed Monthly Income / Salary"
-        subtitle="Automatically records your recurring salary on schedule so you only add extra income manually."
-        maxWidthClass="max-w-lg"
-      >
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (savingFixed) return;
-            const amt = Number(fixedForm.amount || 0);
-            if (!fixedForm.title.trim() || !(amt > 0) || !fixedForm.next_run_date) {
-              showError('Validation Error', 'Please enter Title, positive Amount, and Next Pay Date.');
-              return;
-            }
-            setSavingFixed(true);
-            try {
-              await withMinDelay(
-                apiRequest('/recurring', {
-                  method: 'POST',
-                  body: {
-                    entry_type: 'income',
-                    rule_name: fixedForm.title.trim().toLowerCase(),
-                    category: fixedForm.category.toLowerCase(),
-                    amount: amt,
-                    currency: user?.currency || 'MYR',
-                    frequency: fixedForm.frequency,
-                    next_run_date: fixedForm.next_run_date,
-                    auto_create: true,
-                    notes: fixedForm.notes.trim(),
-                  },
-                }),
-                280
-              );
-              showSuccess('Fixed Income Rule Saved', 'Your recurring income schedule is now active.');
-              setFixedModalOpen(false);
-              await loadIncome(false);
-            } catch (err: any) {
-              showError('Save Failed', err.message);
-            } finally {
-              setSavingFixed(false);
-            }
-          }}
-          className="space-y-3.5 text-xs"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">Income Title *</label>
-              <input
-                type="text"
-                value={fixedForm.title}
-                onChange={(e) => setFixedForm((p) => ({ ...p, title: e.target.value }))}
-                placeholder="e.g. Monthly Salary"
-                className="ledger-input"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">Category *</label>
-              <select
-                value={fixedForm.category}
-                onChange={(e) => setFixedForm((p) => ({ ...p, category: e.target.value }))}
-                className="ledger-input"
-              >
-                {dbIncomeCategories.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {formatLabel(c.name)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">
-                Fixed Amount ({user?.currency || 'MYR'}) *
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                placeholder="2800.00"
-                value={fixedForm.amount}
-                onChange={(e) => setFixedForm((p) => ({ ...p, amount: e.target.value }))}
-                className="ledger-input tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-[#334155] mb-1">Frequency *</label>
-              <select
-                value={fixedForm.frequency}
-                onChange={(e) => setFixedForm((p) => ({ ...p, frequency: e.target.value }))}
-                className="ledger-input"
-              >
-                <option value="monthly">Monthly</option>
-                <option value="weekly">Weekly</option>
-                <option value="yearly">Yearly</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block font-semibold text-[#334155] mb-1">Next Pay / Auto-Record Date *</label>
-              <input
-                type="date"
-                value={fixedForm.next_run_date}
-                onChange={(e) => setFixedForm((p) => ({ ...p, next_run_date: e.target.value }))}
-                className="ledger-input"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setFixedModalOpen(false)} className="btn-secondary text-xs py-2">
-              Cancel
-            </button>
-            <LoadingButton type="submit" loading={savingFixed} loadingText="Saving..." className="text-xs py-2">
-              Save Fixed Income
-            </LoadingButton>
-          </div>
-        </form>
-      </Modal>
+      <AiDocumentScanModal
+        open={scanModalOpen}
+        mode="income"
+        currency={cur}
+        categories={dbIncomeCategories}
+        onClose={() => setScanModalOpen(false)}
+        onQuotaUpdated={refreshUser}
+        onSubmitted={async () => {
+          await loadIncome(false);
+          await refreshNotificationCount();
+        }}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}

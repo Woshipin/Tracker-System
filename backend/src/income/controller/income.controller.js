@@ -4,7 +4,7 @@
 
 const incomeDb = require('../db/income.db');
 const { toIncomeDto, normalizeIncomePayload } = require('../model/income.model');
-const { assertAndConsumeAiQuota, scanIncomeSlip } = require('../../services/gemini.service');
+const { assertAndConsumeAiQuota, scanIncomeSlip, transcribeVoiceAudio } = require('../../services/gemini.service');
 const { convertToMyr } = require('../../fx/services/fx.service');
 const { parseQuickTransactionText } = require('../../expenses/services/quickParser.service');
 const { cacheDelPrefix } = require('../../config/cache');
@@ -159,8 +159,14 @@ async function aiScanIncome(req, res) {
     const quota = await assertAndConsumeAiQuota(req.user.id, req.user.role, 'income_ocr');
     const extracted = await scanIncomeSlip(req.file.buffer, req.file.mimetype);
 
+    const uploadedImageDataUrl =
+      req.file.buffer && String(req.file.mimetype || '').startsWith('image/')
+        ? `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`
+        : '';
+
     const normalized = normalizeIncomePayload({
       ...extracted,
+      document_image: uploadedImageDataUrl,
       source: 'ai_scan',
       currency: extracted.currency || req.user.currency || 'MYR',
     });
@@ -238,4 +244,44 @@ async function quickParseIncome(req, res) {
   }
 }
 
-module.exports = { listIncome, createIncome, updateIncome, removeIncome, aiScanIncome, quickParseIncome };
+// 7. 任意语言语音录音转写 + 收入智能解析
+async function voiceTranscribeIncome(req, res) {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'Please Record Audio First.' });
+    }
+    const ai = await transcribeVoiceAudio(req.file.buffer, req.file.mimetype, 'income');
+    if (!ai || !ai.transcript) {
+      return res.status(422).json({
+        error: 'Could Not Transcribe Audio Clearly. Please Speak Closer To Microphone Or Type Below.',
+      });
+    }
+
+    const total = Number(ai.total_amount ?? ai.total_price ?? 0);
+    const parsed =
+      total > 0
+        ? normalizeIncomePayload({
+            ...ai,
+            total_amount: total,
+            entry_source: 'voice_whatsapp',
+            currency: ai.currency || req.user.currency || 'MYR',
+            notes: `voice transcript: ${ai.transcript.slice(0, 180)}`,
+          })
+        : await parseQuickTransactionText(ai.transcript, 'income');
+
+    const fx = await convertToMyr(parsed.total_amount || 0, parsed.currency || req.user.currency || 'MYR');
+    parsed.exchange_rate = fx.exchange_rate;
+    parsed.base_amount_myr = fx.base_amount_myr;
+
+    return res.json({
+      message: 'Voice Transcribed Successfully.',
+      transcript: ai.transcript,
+      detected_language: ai.detected_language || 'auto',
+      parsed: parsed.total_amount > 0 ? parsed : null,
+    });
+  } catch (err) {
+    return sendSafeError(res, err, 'Failed To Transcribe Voice Audio.');
+  }
+}
+
+module.exports = { listIncome, createIncome, updateIncome, removeIncome, aiScanIncome, quickParseIncome, voiceTranscribeIncome };

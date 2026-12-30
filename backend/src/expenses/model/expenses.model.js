@@ -43,6 +43,7 @@ function toExpenseDto(row) {
     other_charges: Number(row.other_charges || 0),
     total_price: totalPrice,
     notes: String(row.notes || ''),
+    document_image: String(row.document_image || ''),
     entry_source: String(row.entry_source || 'manual').toLowerCase(),
     exchange_rate: Number(row.exchange_rate || 1),
     base_amount_myr: Number(baseMyr.toFixed(2)),
@@ -139,7 +140,11 @@ function normalizeExpensePayload(body = {}) {
     service_charge: Number(serviceCharge.toFixed(2)),
     other_charges: Number(otherCharges.toFixed(2)),
     total_price: Number(totalPrice.toFixed(2)),
-    notes: String(body.notes || '').trim().toLowerCase(),
+    notes: String(body.notes || '').trim(),
+    document_image:
+      body.document_image !== undefined || body.documentImage !== undefined
+        ? String(body.document_image ?? body.documentImage ?? '').trim()
+        : undefined,
     entry_source: String(body.entry_source ?? body.entrySource ?? body.source ?? 'manual')
       .trim()
       .toLowerCase()
