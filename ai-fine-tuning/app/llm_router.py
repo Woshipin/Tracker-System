@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 import httpx
 
@@ -52,7 +53,50 @@ async def close_http_client() -> None:
     _HTTP_CLIENT = None
 
 
-# 2. 调用 Google Gemini 2.5 Flash 原生 Function Calling
+# 2. 调用 Google Gemini 原生 Function Calling（支持主模型失败时自动降级到备用 Gemini 模型）
+def _gemini_model_candidates() -> List[str]:
+    candidates: List[str] = []
+    for m in [GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"]:
+        clean = (m or "").strip()
+        if clean and clean not in candidates:
+            candidates.append(clean)
+    return candidates
+
+
+def _to_clean_float(val: Any) -> Any:
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        m = re.search(r"-?\d+(?:\.\d+)?", val.replace(",", ""))
+        if m:
+            try:
+                return float(m.group(0))
+            except Exception:
+                return val
+    return val
+
+
+def _sanitize_tool_args(args: Dict[str, Any]) -> Dict[str, Any]:
+    """清洗大模型偶尔输出带货币符号或百分号的字符串数值（如 'RM 25.50' -> 25.5, '6%' -> 6.0）"""
+    numeric_keys = {
+        "original_total_price", "total_tax", "total_price", "tax_rate",
+        "service_charge_rate", "service_charge", "other_charges",
+        "total_amount", "amount", "monthly_limit", "alert_threshold_pct",
+        "custom_amount", "original_price", "tax", "quantity",
+    }
+    cleaned: Dict[str, Any] = {}
+    for k, v in (args or {}).items():
+        if k in numeric_keys:
+            cleaned[k] = _to_clean_float(v)
+        elif isinstance(v, list):
+            cleaned[k] = [_sanitize_tool_args(item) if isinstance(item, dict) else item for item in v]
+        elif isinstance(v, dict):
+            cleaned[k] = _sanitize_tool_args(v)
+        else:
+            cleaned[k] = v
+    return cleaned
+
+
 async def _call_gemini_plan(
     system_prompt: str,
     history: List[Dict[str, str]],
@@ -76,28 +120,29 @@ async def _call_gemini_plan(
     if gemini_tools:
         payload["tools"] = [{"functionDeclarations": gemini_tools}]
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-    try:
-        client = get_http_client()
-        res = await client.post(url, json=payload)
-        if res.status_code != 200:
-            return None
-        data = res.json()
-        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        tool_calls = []
-        text_chunks = []
-        for p in parts:
-            if "functionCall" in p:
-                fc = p["functionCall"]
-                tool_calls.append({"name": fc.get("name", ""), "arguments": fc.get("args") or {}})
-            elif "text" in p:
-                text_chunks.append(p["text"])
-        if tool_calls:
-            return {"status": "tool_calls", "tool_calls": tool_calls, "reply": "", "provider": "gemini"}
-        if text_chunks:
-            return {"status": "reply", "tool_calls": [], "reply": "\n".join(text_chunks).strip(), "provider": "gemini"}
-    except Exception:
-        return None
+    client = get_http_client()
+    for model_name in _gemini_model_candidates():
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        try:
+            res = await client.post(url, json=payload)
+            if res.status_code != 200:
+                continue
+            data = res.json()
+            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            tool_calls = []
+            text_chunks = []
+            for p in parts:
+                if "functionCall" in p:
+                    fc = p["functionCall"]
+                    tool_calls.append({"name": fc.get("name", ""), "arguments": _sanitize_tool_args(fc.get("args") or {})})
+                elif "text" in p:
+                    text_chunks.append(p["text"])
+            if tool_calls:
+                return {"status": "tool_calls", "tool_calls": tool_calls, "reply": "", "provider": f"gemini:{model_name}"}
+            if text_chunks:
+                return {"status": "reply", "tool_calls": [], "reply": "\n".join(text_chunks).strip(), "provider": f"gemini:{model_name}"}
+        except Exception:
+            continue
     return None
 
 
@@ -247,8 +292,13 @@ async def plan_chat_turn(
                         continue
                     args = dict(tc.get("arguments") or {})
                     if tc.get("name") == "expense_add" and isinstance(args.get("expenses"), list):
+                        has_rel_date = bool(
+                            re.search(r"(?:昨天|前天|今天|yesterday|today|semalam|kelmarin|hari\s+ini)", message, re.I)
+                        )
                         args["expenses"] = [
-                            {**exp, "date": exp.get("date") or inferred_date} if isinstance(exp, dict) else exp
+                            {**exp, "date": inferred_date if has_rel_date else (exp.get("date") or inferred_date)}
+                            if isinstance(exp, dict)
+                            else exp
                             for exp in args["expenses"]
                         ]
                     safe_calls.append({**tc, "arguments": args})
@@ -272,10 +322,139 @@ async def plan_chat_turn(
 def _language_directive(user_message: str) -> str:
     lang = detect_language(user_message)
     if lang == "zh":
-        return "CRITICAL LANGUAGE RULE: The user wrote in Chinese. You MUST reply ONLY in warm, natural Simplified Chinese (简体中文), regardless of any earlier English messages."
+        return "CRITICAL LANGUAGE RULE: The user wrote in Chinese. You MUST reply ONLY in warm, natural Simplified Chinese (简体中文), regardless of any earlier messages."
     if lang == "ms":
         return "CRITICAL LANGUAGE RULE: The user wrote in Bahasa Melayu. You MUST reply ONLY in natural Bahasa Melayu, regardless of any earlier messages."
-    return "CRITICAL LANGUAGE RULE: The user wrote in English. You MUST reply ONLY in warm, natural English."
+    if lang == "ja":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Japanese. You MUST reply ONLY in polite, natural Japanese (日本語)."
+    if lang == "ko":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Korean. You MUST reply ONLY in polite, natural Korean (한국어)."
+    if lang == "th":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Thai. You MUST reply ONLY in polite, natural Thai (ภาษาไทย)."
+    if lang == "ta":
+        return "CRITICAL LANGUAGE RULE: The user wrote in Tamil. You MUST reply ONLY in polite, natural Tamil (தமிழ்)."
+    return "CRITICAL LANGUAGE RULE: Reply in the EXACT same language the user used (warm, natural English if English)."
+
+
+# 7. 仪表盘真 AI 多语种深度财务分析（优先调用 Gemini 生成真实洞察，无外网/无 Key 时平滑回退多语种本地分析）
+async def analyze_dashboard_with_llm(summary: Dict[str, Any], user_context: Dict[str, Any]) -> Dict[str, Any]:
+    s = summary or {}
+    cur = s.get("currency") or user_context.get("currency") or "MYR"
+    inc = float(s.get("totalIncome", 0))
+    exp = float(s.get("totalExpense", 0))
+    net = round(inc - exp, 2)
+    rate = round((net / inc) * 100, 1) if inc > 0 else 0.0
+    score = max(20, min(98, 55 + round(rate * 0.45)))
+    unpaid_cnt = int(s.get("pendingSplitsCount", 0))
+    unpaid_amt = float(s.get("pendingSplitsAmount", 0))
+    top_cats = s.get("topExpenseCategories") or []
+    top_cat = str(top_cats[0].get("category", "other")).title() if top_cats else "General"
+    pref_lang = str(
+        user_context.get("language")
+        or (user_context.get("memory") or {}).get("preferred_language")
+        or "en"
+    ).lower()
+
+    if GEMINI_API_KEY:
+        lang_hint = (
+            "Simplified Chinese (简体中文)" if pref_lang.startswith("zh")
+            else "Bahasa Melayu" if pref_lang.startswith("ms")
+            else "English"
+        )
+        prompt = (
+            f"Analyze this user's live Tracker System financial summary and return STRICT JSON ONLY (no markdown fences) "
+            f"written in warm, encouraging {lang_hint}:\n"
+            f"User: {user_context.get('fullName', 'friend')}\n"
+            f"Summary JSON: {json.dumps(s, ensure_ascii=False)}\n\n"
+            "Return exact JSON keys:\n"
+            '{"healthScore": number(20-98), "headline": "short title", "summary": "2-3 warm sentences citing exact numbers", '
+            '"anomalies": ["1-2 concrete observations"], "recommendations": ["2-3 actionable tips tailored to Tracker System"], '
+            f'"savingsProjection": {net}}}'
+        )
+        client = get_http_client()
+        for model_name in _gemini_model_candidates():
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            try:
+                res = await client.post(
+                    url,
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 600, "responseMimeType": "application/json"},
+                    },
+                )
+                if res.status_code != 200:
+                    continue
+                parts = res.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                raw_text = "".join(p.get("text", "") for p in parts).strip()
+                raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text)
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, dict) and parsed.get("headline") and parsed.get("summary"):
+                    return {
+                        "healthScore": max(20, min(98, int(round(float(parsed.get("healthScore", score)))))),
+                        "headline": redact_sensitive_output(str(parsed["headline"])),
+                        "summary": redact_sensitive_output(str(parsed["summary"])),
+                        "anomalies": [redact_sensitive_output(str(a)) for a in (parsed.get("anomalies") or [])[:3]],
+                        "recommendations": [redact_sensitive_output(str(r)) for r in (parsed.get("recommendations") or [])[:4]],
+                        "savingsProjection": net,
+                        "provider": f"gemini:{model_name}",
+                    }
+            except Exception:
+                continue
+
+    # 无外网 / 本地回退模板（支持 zh / ms / en 三语）
+    if pref_lang.startswith("zh"):
+        return {
+            "healthScore": score,
+            "headline": "现金流稳健增长" if net >= 0 else "支出偏高，建议温和调整",
+            "summary": (
+                f"你好 {user_context.get('fullName', '朋友')}！根据你的实时账本数据：总收入为 {cur} {inc:,.2f}，"
+                f"总支出为 {cur} {exp:,.2f}，净现金流 {cur} {net:,.2f}（储蓄率 {rate}%）。继续保持记账好习惯！"
+            ),
+            "anomalies": [
+                f"当前支出占比最高的分类是 {top_cat}，适当优化这一项能最快提升结余。",
+                (
+                    f"你有 {unpaid_cnt} 笔待结算好友分账（合计 {cur} {unpaid_amt:,.2f}），可以温和提醒好友转账回款。"
+                    if unpaid_cnt > 0
+                    else "全部好友分账均已结清，账本非常清爽！"
+                ),
+            ],
+            "recommendations": [
+                f"建议在 Budgets & Alerts 中为 {top_cat} 设置月度预算上限与 80% 预警。",
+                "为符合条件的消费打上马来西亚 LHDN 扣税标签，年底一键导出报税报表。",
+                "建议将每月正向结余的 20% 划入应急储蓄备用金。",
+            ],
+            "savingsProjection": net,
+            "provider": "local_finetuned_engine",
+        }
+
+    headline = "Positive Cash Flow Momentum" if net >= 0 else "Spending Needs Gentle Rebalancing"
+    summary_text = (
+        f"Hi {user_context.get('fullName', 'friend')}! I reviewed your live PostgreSQL ledger: "
+        f"your total income is {cur} {inc:,.2f} against {cur} {exp:,.2f} in expenses, leaving a net cash flow of "
+        f"{cur} {net:,.2f} ({rate}% savings rate). Keep going—every tracked receipt builds stronger financial clarity!"
+    )
+    anomalies = [
+        f"Top spending category is {top_cat}. Keeping an eye on it gives you the fastest savings boost.",
+        (
+            f"You have {unpaid_cnt} unpaid friend split(s) totaling {cur} {unpaid_amt:,.2f}—a gentle nudge can bring that cash right back."
+            if unpaid_cnt > 0
+            else "Every friend split is settled—super clean ledger!"
+        ),
+    ]
+    recommendations = [
+        f"Set a comfortable monthly target for {top_cat} in Budgets & Alerts to keep your savings rate strong.",
+        "Tag eligible receipts with Malaysia LHDN Tax Relief tags so your annual PDF/Excel export is tax-ready.",
+        "Reserve 20% of your positive monthly net cash flow into a dedicated emergency cushion.",
+    ]
+    return {
+        "healthScore": score,
+        "headline": headline,
+        "summary": summary_text,
+        "anomalies": anomalies,
+        "recommendations": recommendations,
+        "savingsProjection": net,
+        "provider": "local_finetuned_engine",
+    }
 
 
 def _build_finalize_prompt(user_message: str, tool_results: List[Dict[str, Any]]) -> str:

@@ -17,6 +17,7 @@ from .config import (
     AI_SERVICE_HOST,
     AI_SERVICE_PORT,
     GEMINI_API_KEY,
+    GEMINI_MODEL,
     GROQ_API_KEY,
     OPENROUTER_API_KEY,
     OLLAMA_BASE_URL,
@@ -27,6 +28,7 @@ from .llm_router import (
     plan_chat_turn,
     finalize_tool_reply,
     stream_upstream_finalize_tokens,
+    analyze_dashboard_with_llm,
     close_http_client,
 )
 
@@ -100,12 +102,14 @@ def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "service": "tracker-ai-fine-tuning",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "sseStreaming": True,
         "trilingual": ["en", "zh", "ms"],
+        "multilingual": True,
         "fewShotRagEnabled": True,
         "internalAuthEnabled": bool(AI_INTERNAL_SECRET),
         "activeProvider": active_provider,
+        "geminiModel": GEMINI_MODEL if GEMINI_API_KEY else "",
         "freeProviders": {
             "gemini_2_5_flash": bool(GEMINI_API_KEY),
             "groq_llama_3_3_70b": bool(GROQ_API_KEY),
@@ -223,48 +227,10 @@ async def stream_finalize_turn(req: StreamTextRequest) -> StreamingResponse:
     )
 
 
-# 9. 仪表盘温暖全面财务分析接口
+# 9. 仪表盘温暖全面财务分析接口（优先调用 Gemini 真实多语种分析，无 Key 自动回退本地分析）
 @app.post("/api/ai/analyze")
 async def analyze_dashboard(req: AnalyzeRequest) -> Dict[str, Any]:
-    s = req.summary or {}
-    cur = s.get("currency") or req.user_context.get("currency") or "MYR"
-    inc = float(s.get("totalIncome", 0))
-    exp = float(s.get("totalExpense", 0))
-    net = round(inc - exp, 2)
-    rate = round((net / inc) * 100, 1) if inc > 0 else 0.0
-    score = max(20, min(98, 55 + round(rate * 0.45)))
-    unpaid_cnt = int(s.get("pendingSplitsCount", 0))
-    unpaid_amt = float(s.get("pendingSplitsAmount", 0))
-    top_cats = s.get("topExpenseCategories") or []
-    top_cat = str(top_cats[0].get("category", "other")).title() if top_cats else "General"
-
-    headline = "Positive Cash Flow Momentum" if net >= 0 else "Spending Needs Gentle Rebalancing"
-    summary_text = (
-        f"Hi {req.user_context.get('fullName', 'friend')}! I reviewed your live PostgreSQL ledger: "
-        f"your total income is {cur} {inc:,.2f} against {cur} {exp:,.2f} in expenses, leaving a net cash flow of "
-        f"{cur} {net:,.2f} ({rate}% savings rate). Keep going—every tracked receipt builds stronger financial clarity!"
-    )
-    anomalies = [
-        f"Top spending category is {top_cat}. Keeping an eye on it gives you the fastest savings boost.",
-        (
-            f"You have {unpaid_cnt} unpaid friend split(s) totaling {cur} {unpaid_amt:,.2f}—a gentle nudge can bring that cash right back."
-            if unpaid_cnt > 0
-            else "Every friend split is settled—super clean ledger!"
-        ),
-    ]
-    recommendations = [
-        f"Set a comfortable monthly target for {top_cat} in Budgets & Alerts to keep your savings rate strong.",
-        "Tag eligible receipts with Malaysia LHDN Tax Relief tags so your annual PDF/Excel export is tax-ready.",
-        "Reserve 20% of your positive monthly net cash flow into a dedicated emergency cushion.",
-    ]
-    return {
-        "healthScore": score,
-        "headline": headline,
-        "summary": summary_text,
-        "anomalies": anomalies,
-        "recommendations": recommendations,
-        "savingsProjection": net,
-    }
+    return await analyze_dashboard_with_llm(req.summary, req.user_context)
 
 
 # 10. 查看微调数据集、动态 Few-Shot 检索预览与白名单工具统计

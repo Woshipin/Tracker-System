@@ -55,7 +55,9 @@ const TOOL_PAGE_MAP = {
   profile_edit_update: 'profile',
   transaction_review: 'transactions',
   budgets_review: 'budgets',
+  budget_set: 'budgets',
   recurring_bills_review: 'recurring',
+  recurring_bill_add: 'recurring',
   group_trips_review: 'groups',
   tax_report_summary: 'reports',
 };
@@ -198,6 +200,9 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       const res = await expensesDb.listUserExpenses(user.id, {
         search: String(args.search || '').trim(),
         category: String(args.category || '').trim(),
+        month: String(args.month || '').trim(),
+        startDate: String(args.start_date || '').trim(),
+        endDate: String(args.end_date || '').trim(),
         page: 1,
         limit: Math.min(Number(args.limit) || 10, 20),
       });
@@ -221,7 +226,15 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         time: args.time || target.time,
         payment_method: args.payment_method || target.payment_method,
         entry_source: target.entry_source || 'manual',
-        currency: target.currency || user.currency || 'MYR',
+        currency: args.currency || target.currency || user.currency || 'MYR',
+        tax_relief_category: args.tax_relief_category || target.tax_relief_category || 'none',
+        tax_rate: args.tax_rate !== undefined ? Number(args.tax_rate) : Number(target.tax_rate || 0),
+        service_charge_rate:
+          args.service_charge_rate !== undefined ? Number(args.service_charge_rate) : Number(target.service_charge_rate || 0),
+        service_charge:
+          args.service_charge !== undefined ? toMoney(args.service_charge) : toMoney(target.service_charge || 0),
+        other_charges:
+          args.other_charges !== undefined ? Number(args.other_charges) : Number(target.other_charges || 0),
         notes: args.notes !== undefined ? args.notes : target.notes,
         total_tax: args.total_tax !== undefined ? toMoney(args.total_tax) : toMoney(target.total_tax),
         total_price: args.total_price !== undefined ? toMoney(args.total_price) : toMoney(target.total_price),
@@ -453,9 +466,15 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         [user.id, `%${friendQuery}%`]
       );
       const friendUser = friendUserRes.rows[0] || null;
-      const splitMode = args.split_mode === 'items' ? 'items' : 'full';
+      const customAmt = Number(args.custom_amount || 0);
+      const splitMode =
+        args.split_mode === 'custom' || customAmt > 0
+          ? 'custom'
+          : args.split_mode === 'items'
+          ? 'items'
+          : 'full';
       const allItems = Array.isArray(expense.items_line) ? expense.items_line : [];
-      let chosenItems = allItems;
+      let chosenItems = splitMode === 'custom' ? [] : allItems;
       if (splitMode === 'items' && Array.isArray(args.item_names) && args.item_names.length > 0) {
         const lowerWanted = args.item_names.map((s) => String(s).toLowerCase());
         const matched = allItems.filter((it) =>
@@ -474,15 +493,21 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       }));
 
       const origTotal =
-        itemsLine.length > 0
+        splitMode === 'custom' && customAmt > 0
+          ? toMoney(customAmt)
+          : itemsLine.length > 0
           ? Number(itemsLine.reduce((s, it) => s + it.original_price * it.quantity, 0).toFixed(2))
           : toMoney(expense.original_total_price);
       const taxTotal =
-        itemsLine.length > 0
+        splitMode === 'custom' && customAmt > 0
+          ? 0
+          : itemsLine.length > 0
           ? Number(itemsLine.reduce((s, it) => s + it.tax, 0).toFixed(2))
           : toMoney(expense.total_tax);
       const grandTotal =
-        itemsLine.length > 0
+        splitMode === 'custom' && customAmt > 0
+          ? toMoney(customAmt)
+          : itemsLine.length > 0
           ? Number(itemsLine.reduce((s, it) => s + it.total_price, 0).toFixed(2))
           : toMoney(expense.total_price);
 
@@ -814,6 +839,32 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
       return { name, ok: true, result: data };
     }
 
+    // --- 21b. BUDGET SET（创建或更新分类预算限额与预警阈值）---
+    if (name === 'budget_set') {
+      const limitVal = toMoney(args.monthly_limit);
+      if (limitVal <= 0) {
+        return { name, ok: false, error: 'Budget limit must be greater than 0.' };
+      }
+      const saved = await budgetsDb.upsertBudget(user.id, {
+        category: cleanLowerText(args.category, 'dining'),
+        period_type: cleanLowerText(args.period_type, 'monthly'),
+        budget_month: args.budget_month || '',
+        monthly_limit: limitVal,
+        alert_threshold_pct: Math.min(100, Math.max(10, Number(args.alert_threshold_pct || 80))),
+        notes: String(args.notes || '').trim(),
+      });
+      await insertAuditLog({
+        actorUserId: user.id,
+        actor: `${user.fullName} (${user.email})`,
+        role: user.role,
+        module: 'Budgets',
+        action: 'AI Upserted',
+        target: `Budget ${saved.category} (${saved.budget_month})`,
+        details: `AI set ${saved.period_type} budget for ${saved.category} to ${saved.monthly_limit}.`,
+      });
+      return { name, ok: true, mutatedModule: 'budgets', result: { budget: saved } };
+    }
+
     // --- 22. RECURRING BILLS & SUBSCRIPTION DETECTOR REVIEW（只读）---
     if (name === 'recurring_bills_review') {
       const [rules, candidates] = await Promise.all([
@@ -821,6 +872,38 @@ async function executeAiToolCall(toolCall, user, allowedPages) {
         recurringDb.detectRecurringCandidates(user.id),
       ]);
       return { name, ok: true, result: { rules, candidates } };
+    }
+
+    // --- 22b. RECURRING BILL / FIXED INCOME ADD ---
+    if (name === 'recurring_bill_add') {
+      const amountVal = toMoney(args.amount);
+      if (!args.rule_name || amountVal <= 0) {
+        return { name, ok: false, error: 'Recurring rule name and positive amount are required.' };
+      }
+      const entryType = String(args.entry_type || 'expense').toLowerCase() === 'income' ? 'income' : 'expense';
+      const created = await recurringDb.createRule(user.id, {
+        rule_name: String(args.rule_name).trim(),
+        entry_type: entryType,
+        category: cleanLowerText(args.category, entryType === 'income' ? 'salary' : 'utilities'),
+        amount: amountVal,
+        currency: String(args.currency || user.currency || 'MYR').toUpperCase(),
+        payment_method: cleanLowerText(args.payment_method, entryType === 'income' ? 'bank_transfer' : 'duitnow'),
+        frequency: cleanLowerText(args.frequency, 'monthly'),
+        next_run_date: args.next_run_date || new Date().toISOString().slice(0, 10),
+        auto_create: true,
+        status: 'active',
+        notes: String(args.notes || '').trim(),
+      });
+      await insertAuditLog({
+        actorUserId: user.id,
+        actor: `${user.fullName} (${user.email})`,
+        role: user.role,
+        module: 'Recurring Bills',
+        action: 'AI Created',
+        target: `Recurring ${created.rule_name}`,
+        details: `AI created ${created.entry_type} recurring rule ${created.rule_name} (${created.currency} ${created.amount}/${created.frequency}).`,
+      });
+      return { name, ok: true, mutatedModule: 'recurring', result: { rule: created } };
     }
 
     // --- 23. GROUP TRIPS & SMART DEBT SIMPLIFICATION REVIEW（只读）---

@@ -26,9 +26,15 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                             "date": {"type": "string", "description": "YYYY-MM-DD"},
                             "time": {"type": "string", "description": "HH:MM:SS"},
                             "payment_method": {"type": "string", "description": "cash, card, duitnow, bank_transfer, e_wallet, other"},
+                            "currency": {"type": "string", "description": "3-letter ISO currency code like MYR, SGD, USD, GBP"},
+                            "tax_relief_category": {"type": "string", "description": "Malaysia LHDN tag e.g. none, lifestyle, medical, education, childcare, sspn, ev_charging"},
                             "notes": {"type": "string"},
                             "original_total_price": {"type": "number"},
+                            "tax_rate": {"type": "number", "description": "Tax percentage e.g. 6 for 6% SST"},
                             "total_tax": {"type": "number"},
+                            "service_charge_rate": {"type": "number", "description": "Service charge percentage e.g. 10 for 10% SC"},
+                            "service_charge": {"type": "number"},
+                            "other_charges": {"type": "number", "description": "Rounding or other fee adjustments"},
                             "total_price": {"type": "number"},
                             "items_line": {
                                 "type": "array",
@@ -65,6 +71,12 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "payment_method": {"type": "string"},
                 "date": {"type": "string"},
                 "time": {"type": "string"},
+                "currency": {"type": "string"},
+                "tax_relief_category": {"type": "string"},
+                "tax_rate": {"type": "number"},
+                "service_charge_rate": {"type": "number"},
+                "service_charge": {"type": "number"},
+                "other_charges": {"type": "number"},
                 "total_price": {"type": "number"},
                 "total_tax": {"type": "number"},
                 "notes": {"type": "string"},
@@ -87,12 +99,15 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "expense_view",
         "required_page": "expenses",
-        "description": "View/list the current user's expenses from PostgreSQL with optional search, category, and limit.",
+        "description": "View/list the current user's expenses from PostgreSQL with optional search, category, month, date range, and limit.",
         "parameters": {
             "type": "object",
             "properties": {
                 "search": {"type": "string"},
                 "category": {"type": "string"},
+                "month": {"type": "string", "description": "Optional YYYY-MM"},
+                "start_date": {"type": "string", "description": "Optional YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "Optional YYYY-MM-DD"},
                 "limit": {"type": "integer"},
             },
         },
@@ -161,12 +176,15 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "income_view",
         "required_page": "income",
-        "description": "View/list the current user's income records from PostgreSQL.",
+        "description": "View/list the current user's income records from PostgreSQL with optional search, category, month, date range, and limit.",
         "parameters": {
             "type": "object",
             "properties": {
                 "search": {"type": "string"},
                 "category": {"type": "string"},
+                "month": {"type": "string", "description": "Optional YYYY-MM"},
+                "start_date": {"type": "string", "description": "Optional YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "Optional YYYY-MM-DD"},
                 "limit": {"type": "integer"},
             },
         },
@@ -188,14 +206,15 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "tag_friend",
         "required_page": "splits",
-        "description": "Tag a friend to pay either a full expense or specific items line in Friend Splits & Tags.",
+        "description": "Tag a friend to pay either a full expense, specific items line, or a custom exact amount in Friend Splits & Tags.",
         "parameters": {
             "type": "object",
             "properties": {
                 "friend_name": {"type": "string", "description": "Friend name, username, or email"},
                 "expense_id": {"type": "string"},
                 "expense_match": {"type": "string", "description": "Expense items_name keyword if expense_id not specified"},
-                "split_mode": {"type": "string", "description": "full or items"},
+                "split_mode": {"type": "string", "description": "full, items, or custom"},
+                "custom_amount": {"type": "number", "description": "Exact custom amount the friend owes when split_mode is custom"},
                 "payment_method": {"type": "string"},
                 "item_names": {
                     "type": "array",
@@ -362,6 +381,23 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "budget_set",
+        "required_page": "budgets",
+        "description": "Create or update a category budget limit (daily, monthly, or yearly) and alert threshold percentage for the current user.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "description": "Expense category e.g. dining, groceries, transport, utilities, shopping, all"},
+                "monthly_limit": {"type": "number", "description": "Budget limit amount"},
+                "period_type": {"type": "string", "description": "daily, monthly, or yearly (default monthly)"},
+                "budget_month": {"type": "string", "description": "Optional YYYY-MM, YYYY-MM-DD, or YYYY"},
+                "alert_threshold_pct": {"type": "number", "description": "Alert percentage e.g. 80"},
+                "notes": {"type": "string"},
+            },
+            "required": ["category", "monthly_limit"],
+        },
+    },
+    {
         "name": "recurring_bills_review",
         "required_page": "recurring",
         "description": "Review the current user's active recurring bills, fixed income rules, upcoming run dates, and auto-detected subscription candidates.",
@@ -370,6 +406,26 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             "properties": {
                 "status": {"type": "string", "description": "active, paused, or all"},
             },
+        },
+    },
+    {
+        "name": "recurring_bill_add",
+        "required_page": "recurring",
+        "description": "Create a new recurring bill or recurring fixed income rule (such as monthly salary, rent, Netflix, or utilities).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "rule_name": {"type": "string", "description": "Name of recurring bill or fixed income e.g. Monthly Salary, House Rent, Netflix"},
+                "entry_type": {"type": "string", "description": "expense or income"},
+                "category": {"type": "string", "description": "Category e.g. salary, utilities, housing, entertainment, other"},
+                "amount": {"type": "number", "description": "Recurring amount"},
+                "currency": {"type": "string", "description": "ISO currency code e.g. MYR"},
+                "payment_method": {"type": "string", "description": "duitnow, card, bank_transfer, cash, e_wallet"},
+                "frequency": {"type": "string", "description": "daily, weekly, monthly, or yearly"},
+                "next_run_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "notes": {"type": "string"},
+            },
+            "required": ["rule_name", "amount"],
         },
     },
     {

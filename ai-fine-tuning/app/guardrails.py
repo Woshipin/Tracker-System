@@ -98,8 +98,16 @@ EXPLICIT_OFF_TOPIC_PATTERNS = [
 
 
 def detect_language(text: str, preferred_language: Optional[str] = None) -> str:
-    """智能判断用户输入语言（zh 中文 / ms 马来文 / en 英文）"""
+    """智能判断用户输入语言（zh 中文 / ms 马来文 / ja 日文 / ko 韩文 / th 泰文 / ta 泰米尔文 / en 英文）"""
     raw = (text or "").strip()
+    if re.search(r"[\u3040-\u30ff]", raw):
+        return "ja"
+    if re.search(r"[\uac00-\ud7af]", raw):
+        return "ko"
+    if re.search(r"[\u0e00-\u0e7f]", raw):
+        return "th"
+    if re.search(r"[\u0b80-\u0bff]", raw):
+        return "ta"
     if re.search(r"[\u4e00-\u9fff]", raw):
         return "zh"
     ms_hits = MS_LANGUAGE_MARKERS.findall(raw)
@@ -164,8 +172,25 @@ def check_off_topic(message: str, history: Optional[List[Dict]] = None) -> Optio
     if any(k in lower for k in GREETING_OR_COURTESY_KEYWORDS) and len(msg) <= 45:
         return None
 
-    # 2. 若包含本系统强领域词（中文/英文/马来文/Manglish）则识别为系统内话题
-    has_system_keyword = any(k in lower for k in STRONG_ZH_DOMAIN_KEYWORDS) or bool(EN_MS_DOMAIN_REGEX.search(lower))
+    # 2. 若包含本系统强领域词（中文/英文/马来文/Manglish）或跨语种金额/货币记账表达则识别为系统内话题
+    has_currency_amount = bool(
+        re.search(
+            r"(?:(?:rm|myr|usd|sgd|gbp|eur|jpy|cny|hkd|thb|krw|aud)\s*\d|\d+(?:\.\d+)?\s*(?:rm|myr|usd|sgd|gbp|eur|jpy|cny|块|元|円|원|บาท|ringgit|sen|dollar|dollars|cents?)|[$£€¥₩฿]\s*\d)",
+            lower,
+        )
+    )
+    has_intl_finance_word = bool(
+        re.search(
+            r"(?:ラーメン|ランチ|ディナー|コーヒー|支出|収入|予算|レシート|税金|계산|지출|수입|예산|영수증|커피|점심|저녁|ค่าใช้จ่าย|รายรับ|งบประมาณ)",
+            raw_msg := msg,
+        )
+    )
+    has_system_keyword = (
+        any(k in lower for k in STRONG_ZH_DOMAIN_KEYWORDS)
+        or bool(EN_MS_DOMAIN_REGEX.search(lower))
+        or has_currency_amount
+        or has_intl_finance_word
+    )
 
     # 3. 检查是否指代上一轮的消费清单或删除二次确认（例如“帮我加上去”、“确认”、“yes”、“ya”）
     follow_up_intent = bool(

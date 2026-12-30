@@ -22,10 +22,11 @@ def test_health_and_dataset_stats():
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
-    assert data["allowedToolsCount"] == 24
+    assert data["allowedToolsCount"] == 26
     assert data["fewShotRagEnabled"] is True
+    assert data["multilingual"] is True
     assert "ms" in data["trilingual"]
-    assert data["dataset"]["total_examples"] >= 25
+    assert data["dataset"]["total_examples"] >= 60
 
 
 def test_opening_greeting_trilingual():

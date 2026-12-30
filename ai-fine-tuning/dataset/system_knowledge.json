@@ -6,33 +6,33 @@
       "key": "dashboard",
       "title": "Dashboard",
       "keywords": ["dashboard", "仪表盘", "现金流", "cash flow", "savings", "储蓄率", "图表", "概览", "papan pemuka"],
-      "answer_zh": "在 Dashboard（仪表盘）页面，你可以实时查看来自 PostgreSQL 的总收入、总支出、净现金流、储蓄率、未结算分账与 7 天逾期提醒，还能按年份、月份或自定义日期筛选，查看 6 个月趋势图、支出分类占比图和近期收支明细。",
-      "answer_en": "On the Dashboard page, you can monitor live PostgreSQL KPIs including Total Income, Total Expense, Net Cash Flow, Savings Rate, Unpaid Splits, and 7-day overdue counts, with 6-month trend charts, category mix, and date filters.",
-      "answer_ms": "Di halaman Dashboard, anda boleh memantau KPI PostgreSQL masa nyata termasuk Jumlah Pendapatan, Jumlah Perbelanjaan, Aliran Tunai Bersih, Kadar Simpanan, Bahagi Bil Belum Dibayar dan amaran tertunggak 7 hari berserta graf trend 6 bulan."
+      "answer_zh": "在 Dashboard（仪表盘）页面，你可以实时查看来自 PostgreSQL 的总收入、总支出、净现金流、储蓄率、未结算分账与 7 天逾期提醒，支持默认当月筛选、按年份（自动从今年起生成）/月份或自定义 From-To 日期筛选，以及按单个或多个分类（如只看 Dining 或 Dining + Utilities）过滤数据，同时查看 6 个月趋势图与支出分类占比图。",
+      "answer_en": "On the Dashboard page, you can monitor live PostgreSQL KPIs including Total Income, Total Expense, Net Cash Flow, Savings Rate, Unpaid Splits, and 7-day overdue counts, with default current-month filtering, year/month or custom From-To date filters, multi-category filtering (e.g. Dining + Utilities), and 6-month trend charts.",
+      "answer_ms": "Di halaman Dashboard, anda boleh memantau KPI PostgreSQL masa nyata termasuk Jumlah Pendapatan, Jumlah Perbelanjaan, Aliran Tunai Bersih, Kadar Simpanan, Bahagi Bil Belum Dibayar dan amaran tertunggak 7 hari berserta penapis bulan semasa, penapis pelbagai kategori dan graf trend 6 bulan."
     },
     {
       "key": "expenses",
       "title": "Expense Tracker",
-      "keywords": ["expense", "支出", "花销", "消费", "收据", "receipt", "ocr", "scan", "items line", "明细", "perbelanjaan", "resit"],
-      "answer_zh": "在 Expense Tracker（支出记录）页面，表格包含 Items Name、Category、Date、Original Total Price、Total Tax、Total Price、Time、Payment Method、Source 以及展开的 Items Line 商品明细。筛选栏左下方有 Add Expense 和 AI Receipt Scan 按钮，可以手动录入或上传收据图片自动识别入库，也支持直接让我帮你批量添加、修改、查看或删除支出哦！",
-      "answer_en": "Expense Tracker records Items Name, Category, Date, Original Total Price, Total Tax, Total Price, Time, Payment Method, Source, and expandable Items Line rows. Use Add Expense or AI Receipt Scan at the bottom-left of the filter bar, or ask me directly to add, edit, view, or delete expenses.",
-      "answer_ms": "Expense Tracker merekodkan Nama Item, Kategori, Tarikh, Harga Asal, Cukai, Jumlah Harga, Masa, Kaedah Pembayaran, Sumber serta baris Items Line. Gunakan butang Add Expense atau AI Receipt Scan, atau minta saya terus untuk menambah, menyunting atau menyemak perbelanjaan."
+      "keywords": ["expense", "支出", "花销", "消费", "收据", "receipt", "ocr", "scan", "ai document scan", "voice", "语音", "items line", "明细", "perbelanjaan", "resit"],
+      "answer_zh": "在 Expense Tracker（支出记录）页面，支持手动 Add Expense、AI Document Scan（上传收据图片后在弹窗内预览、修改明细/税率/服务费/四舍五入、查看原图与分组 Notes，确认后点击 Submit 存入 DB）以及任意语言实时语音/WhatsApp 快捷记账（边说边出字、AI 自动校准并自动 Preview Parse）。View 详情页可完整查看单据图片框、分组 Notes 与商品明细，也可以让我直接帮你批量添加、修改、查看或删除支出哦！",
+      "answer_en": "Expense Tracker supports manual Add Expense, AI Document Scan (upload receipt images, review & edit items, tax %, service charge %, rounding, document image preview, and sectioned notes in a modal before submitting to DB), and Any-Language Real-Time Voice/WhatsApp Quick Log. You can also ask me directly to add, edit, view, or delete expenses.",
+      "answer_ms": "Expense Tracker menyokong Add Expense manual, AI Document Scan (muat naik resit, semak dan sunting item, cukai %, caj perkhidmatan %, imej dokumen dan nota berseksyen sebelum simpan ke DB), serta Voice/WhatsApp Quick Log dalam mana-mana bahasa."
     },
     {
       "key": "income",
       "title": "Income Records",
-      "keywords": ["income", "收入", "工资", "salary", "sales", "销售", "进账", "pendapatan", "gaji", "jualan"],
-      "answer_zh": "在 Income Records（收入记录）页面，你可以记录工资、商品销售、自由职业等收入，表格展示 Income Name、Category、Reference、Date、Time、Total Amount，并支持多商品销售的 Items Line 明细行，同样提供 Add Income 与 AI Slip Scan 扫描功能。",
-      "answer_en": "Income Records tracks Income Name, Category, Reference, Date, Time, Total Amount, plus multi-product Items Line details for sales, with both manual Add Income and AI Slip Scan.",
-      "answer_ms": "Income Records menjejaki Nama Pendapatan, Kategori, Rujukan, Tarikh, Masa, Jumlah Amaun serta perincian Items Line untuk jualan berbilang produk, lengkap dengan Add Income manual dan AI Slip Scan."
+      "keywords": ["income", "收入", "工资", "salary", "sales", "销售", "进账", "ai document scan", "pendapatan", "gaji", "jualan"],
+      "answer_zh": "在 Income Records（收入记录）页面，你可以记录工资、商品销售、自由职业等收入，支持多商品 Items Line 明细行、单据图片存储与大号分组 Notes，提供手动 Add Income 与 AI Document Scan（上传工资单/销售单/转账凭证后先在弹窗核对编辑再提交入库）。每月固定薪资规则统一在 Recurring Bills 中设置与自动入账。",
+      "answer_en": "Income Records tracks Income Name, Category, Reference, Date, Time, Total Amount, multi-product Items Line details, stored Document Images, and sectioned Notes, with manual Add Income and AI Document Scan (preview, edit & submit modal). Fixed monthly salary rules are managed in Recurring Bills.",
+      "answer_ms": "Income Records menjejaki Nama Pendapatan, Kategori, Rujukan, Tarikh, Masa, Jumlah Amaun, Items Line, Imej Dokumen dan Nota berseksyen, lengkap dengan Add Income manual dan AI Document Scan. Peraturan gaji tetap bulanan diuruskan di Recurring Bills."
     },
     {
       "key": "splits",
       "title": "Friend Splits & Tags",
-      "keywords": ["split", "分账", "aa", "tag friend", "标记好友", "逾期", "7天", "一星期", "还钱", "overdue", "bahagi", "duitnow"],
-      "answer_zh": "在 Friend Splits & Tags 页面，你可以选择让好友支付整笔支出（Full Expense），或者只勾选账单里的一个或多个 Items Line 商品让好友分摊，还能一键生成 DuitNow QR 付款分享链接。被标记的好友会立刻收到通知；如果超过 7 天仍未还钱，该记录会自动置顶在红色边框的逾期提醒区块中。",
-      "answer_en": "In Friend Splits & Tags, you can split either an entire expense or specific line items with a friend and share a DuitNow QR payment link. Friends get instant alerts, and unpaid splits older than 7 days appear at the top with a red border.",
-      "answer_ms": "Di Friend Splits & Tags, anda boleh membahagi keseluruhan bil atau item tertentu bersama rakan serta berkongsi pautan pembayaran DuitNow QR. Bahagi bil yang belum dibayar melebihi 7 hari akan dipaparkan di bahagian atas berbingkai merah."
+      "keywords": ["split", "分账", "aa", "tag friend", "标记好友", "指定金额", "custom amount", "逾期", "7天", "一星期", "还钱", "overdue", "bahagi", "duitnow"],
+      "answer_zh": "在 Friend Splits & Tags 页面，你可以选择让好友支付整笔支出（Full Expense）、勾选特定 Items Line 商品分摊，或直接输入每个人的自定义特定金额（Custom Amount Split），还能一键生成 DuitNow QR 付款分享链接。被标记的好友会立刻收到通知；如果超过 7 天仍未还钱，该记录会自动置顶在红色边框的逾期提醒区块中。",
+      "answer_en": "In Friend Splits & Tags, you can split an entire expense, specific line items, or exact custom amounts per friend, and share a DuitNow QR payment link. Friends get instant alerts, and unpaid splits older than 7 days appear at the top with a red border.",
+      "answer_ms": "Di Friend Splits & Tags, anda boleh membahagi keseluruhan bil, item tertentu atau jumlah tersuai bagi setiap rakan serta berkongsi pautan pembayaran DuitNow QR. Bahagi bil yang belum dibayar melebihi 7 hari akan dipaparkan di bahagian atas berbingkai merah."
     },
     {
       "key": "friends",

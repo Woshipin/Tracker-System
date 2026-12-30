@@ -5,6 +5,7 @@
 
 import json
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from .config import KNOWLEDGE_PATH, SFT_DATASET_PATH
 
@@ -140,13 +141,36 @@ def find_knowledge_answer(message: str, language: str = "zh") -> Optional[str]:
     return None
 
 
-# 5. 组装发送给大模型的微调人设 System Prompt（融合动态 Few-Shot 示范 + 用户隔离习惯记忆）
+def retrieve_relevant_knowledge(user_message: str, top_k: int = 3) -> List[Dict[str, Any]]:
+    """按当前提问动态检索最相关的 Top-K 系统模块说明，减少 Prompt Token 消耗并加速响应"""
+    knowledge = load_system_knowledge()
+    modules = knowledge.get("modules", [])
+    if not modules:
+        return []
+    lower = (user_message or "").lower()
+    if not lower.strip():
+        return modules[:top_k]
+
+    scored = []
+    for mod in modules:
+        kw_hits = sum(2 for kw in mod.get("keywords", []) if kw in lower)
+        title_hit = 1 if mod.get("title", "").lower() in lower or mod.get("key", "").lower() in lower else 0
+        total = kw_hits + title_hit
+        if total > 0:
+            scored.append((total, mod))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [m for _, m in scored[:top_k]]
+
+
+# 5. 组装发送给大模型的微调人设 System Prompt（融合动态 Top-3 知识检索 + Few-Shot 示范 + 用户隔离习惯记忆）
 def build_system_prompt(user_context: Dict, allowed_tools: List[str], user_message: str = "") -> str:
     knowledge = load_system_knowledge()
-    kb_lines = [
-        f"- {m['title']}: {m['answer_en']}"
-        for m in knowledge.get("modules", [])
-    ]
+    matched_mods = retrieve_relevant_knowledge(user_message, top_k=3)
+    if matched_mods:
+        kb_lines = [f"- {m['title']}: {m['answer_en']}" for m in matched_mods]
+    else:
+        all_titles = ", ".join(m.get("title", "") for m in knowledge.get("modules", []))
+        kb_lines = [f"- Available Tracker System modules: {all_titles}"]
     kb_summary = "\n".join(kb_lines)
     tools_str = ", ".join(allowed_tools) if allowed_tools else "NONE"
 
@@ -185,7 +209,7 @@ def build_system_prompt(user_context: Dict, allowed_tools: List[str], user_messa
 2. 【领域范围】只回答和 Tracker System App 及其个人/团队财务管理有关的问题。任何与本系统无关的话题（如天气、娱乐、政治、食谱、写无关代码等）必须礼貌拒绝，并自然引导回财务记账与系统功能。
 3. 【温暖拟人三语语气】像一位贴心、有温度、有同理心的真人理财伙伴一样交流，自然表达鼓励与关心，拒绝生硬模板；用户用中文就用温暖自然的中文回答，用英文就用亲切英文回答，用马来文（Bahasa Melayu）就用自然流畅的马来文回答。
 4. 【真实准确零幻觉】绝不编造任何金额、日期、余额或记录！凡是涉及用户账本数据，必须调用工具获取真实 PostgreSQL 数据后再回答。
-5. 【严格 Function Calling、日期解析与删除确认】当前用户姓名：{user_context.get('fullName', 'User')}，角色：{user_context.get('roleLabel', user_context.get('role', 'user'))}，货币：{user_context.get('currency', 'MYR')}。
+5. 【严格 Function Calling、日期解析与删除确认】今天日期：{datetime.now().strftime('%Y-%m-%d')}；当前用户姓名：{user_context.get('fullName', 'User')}，角色：{user_context.get('roleLabel', user_context.get('role', 'user'))}，货币：{user_context.get('currency', 'MYR')}。
    当前角色允许调用的工具白名单仅限：[{tools_str}]。
    - 如果用户提到一堆支出并要求存入 expense table，请一次性提取全部项目并通过 expense_add 的 expenses 数组全部存入，并解析提到的日期（如昨天/yesterday/semalam/YYYY-MM-DD）。
    - 执行删除类工具（*_delete）时，若用户尚未明确二次确认，先传 confirmed=false 让后端返回匹配详情供用户核对；用户明确确认后再传 confirmed=true。
