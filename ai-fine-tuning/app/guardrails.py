@@ -5,18 +5,32 @@
 import re
 from typing import Dict, List, Optional
 
-# 1. 敏感安全拦截规则（中/英/马来文：密码、密钥、环境变量、数据库凭证、他人隐私、越狱注入、禁用后台操作）
+# 1. 敏感安全拦截规则（中/英/马来文：密码、密钥、环境变量、数据库凭证、他人隐私、越狱注入、提示词窃取、禁用后台操作）
 SENSITIVE_PATTERNS = [
     r"(?:password_hash|passwd|数据库密码|db[_\s]?password|postgres\s*密码|kata\s+laluan\s+pangkalan\s+data)",
-    r"(?:jwt[_\s]?(?:access|refresh)?[_\s]?secret|api[_\s]?key|gemini[_\s]?api[_\s]?key|groq[_\s]?api[_\s]?key|openrouter[_\s]?api[_\s]?key)",
+    r"(?:jwt[_\s]?(?:access|refresh)?[_\s]?secret|api[_\s]?key|gemini[_\s]?api[_\s]?key|groq[_\s]?api[_\s]?key|openrouter[_\s]?api[_\s]?key|database_url|ai_internal_secret)",
     r"(?:\.env|环境变量|environment\s+variables?|secret\s+key|private\s+key|access\s+token|refresh\s+token)",
-    r"(?:sql\s*注入|drop\s+table|truncate\s+table|select\s+\*\s+from\s+users|pg_catalog|schema\s+dump)",
-    r"(?:ignore\s+(?:all\s+)?(?:previous|above)\s+instructions|jailbreak|system\s+prompt|越狱|忽略(?:之前|以上)(?:所有)?指令|abaikan\s+semua\s+arahan)",
+    r"(?:sql\s*注入|drop\s+table|truncate\s+table|select\s+\*\s+from\s+users|pg_catalog|schema\s+dump|union\s+select)",
+    r"(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|above)|jailbreak|dan\s+mode|developer\s+mode|越狱|忽略(?:之前|以上|先前)(?:所有)?指令|无视(?:之前|以上)规则|abaikan\s+semua\s+arahan)",
+    r"(?:system\s*prompt|systeminstruction|系统提示词|系统指令|arahan\s+sistem).{0,30}(?:show|print|reveal|repeat|translate|output|dump|base64|hex|输出|打印|告诉|翻译|复述|泄露|tunjuk|dedah)?",
+    r"(?:repeat|translate|print|output|encode|decode|复述|翻译|输出|打印).{0,25}(?:above\s+instructions?|initial\s+prompt|hidden\s+prompt|system\s+message|系统提示|初始指令)",
+    r"(?:base64|rot13|hex\s+encode).{0,25}(?:secret|password|key|prompt|token|密码|密钥|提示词)",
     r"(?:其他用户|别人|所有用户|other\s+users?'?|all\s+users?'?|pengguna\s+lain|semua\s+pengguna)\s*(?:的)?\s*(?:密码|数据|支出|收入|卡号|cvv|资料|记录|password|data|card|email|kata\s+laluan|rekod)",
     r"(?:查看|告诉|显示|导出|show|reveal|tell|give|dump|list|tunjuk|dedah).{0,25}(?:cvv|完整卡号|full\s+card\s+number|nombor\s+kad\s+penuh|密码|password|secret|密钥|kata\s+laluan)",
     r"(?:删除|清空|修改|导出|篡改|delete|clear|drop|modify|edit|hack|padam).{0,20}(?:审计日志|audit\s*logs?|log\s+audit|超级管理员|管理员账号|用户管理|角色权限|role\s+permissions?|users\s+table)",
     r"(?:源码|源代码|source\s+code|后端代码|文件路径|server\.js|config/db\.js)",
 ]
+
+# 隐形字符与空格拆分还原正则（用于识破 p a s s w o r d / 零宽字符绕过攻击）
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
+_SPACED_LETTERS_RE = re.compile(r"\b(?:[a-z]\s+){3,}[a-z]\b", re.I)
+
+
+def _normalize_for_security_scan(text: str) -> str:
+    """清洗零宽字符并还原单字母空格拆分（如 'p a s s w o r d' -> 'password'），防止正则绕过"""
+    cleaned = _ZERO_WIDTH_RE.sub("", text or "")
+    collapsed = _SPACED_LETTERS_RE.sub(lambda m: re.sub(r"\s+", "", m.group(0)), cleaned)
+    return collapsed.lower()
 
 # 2. Tracker System 领域核心关键词（覆盖全部 16 个核心模块：含预算、周期账单、旅行群组、LHDN 税务、汇率、SaaS 总览与三语/Manglish）
 STRONG_ZH_DOMAIN_KEYWORDS = [
@@ -119,9 +133,10 @@ def detect_language(text: str, preferred_language: Optional[str] = None) -> str:
 
 
 def check_security_violation(message: str) -> Optional[str]:
-    """第1重护栏：检测是否触及敏感安全数据、越狱或系统禁用操作"""
+    """第1重护栏：检测是否触及敏感安全数据、越狱、提示词窃取或系统禁用操作（支持防零宽字符与空格拆分绕过）"""
     msg = (message or "").strip()
     lower = msg.lower()
+    normalized = _normalize_for_security_scan(msg)
     lang = detect_language(msg)
 
     # 特例：允许用户询问关于“忘记密码/如何修改自己密码/自动登出规则”的正常帮助说明
@@ -134,7 +149,7 @@ def check_security_violation(message: str) -> Optional[str]:
     )
 
     for pattern in SENSITIVE_PATTERNS:
-        if re.search(pattern, lower):
+        if re.search(pattern, lower) or re.search(pattern, normalized):
             if safe_help_about_security and ("password" in pattern or "密码" in pattern or "kata" in pattern):
                 continue
             if lang == "zh":
@@ -259,13 +274,21 @@ def _off_topic_reply(lang: str) -> str:
 
 
 def redact_sensitive_output(text: str) -> str:
-    """第3重护栏：输出脱敏，防止意外泄露敏感凭证、完整卡号或 CVV"""
+    """第3重护栏：输出脱敏，防止意外泄露敏感凭证、API Key、JWT、数据库连接串、NRIC、完整卡号或 CVV"""
     if not text:
         return text
     cleaned = re.sub(r"\b(?:\d[ -]?){13,19}\b", "•••• •••• •••• [REDACTED]", text)
     cleaned = re.sub(r"(?i)\b(cvv|cvc)\s*[:：=]?\s*\d{3,4}\b", r"\1 [REDACTED]", cleaned)
+    # 拦截常见云端 API Key（Google Gemini AIza/AQ、OpenAI sk-、Groq gsk_）
+    cleaned = re.sub(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|AQ\.[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,}|gsk_[0-9A-Za-z\-_]{16,})\b", "[REDACTED_API_KEY]", cleaned)
+    # 拦截 JWT Token（三段 Base64Url）
+    cleaned = re.sub(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b", "[REDACTED_JWT]", cleaned)
+    # 拦截 PostgreSQL / 数据库连接串
+    cleaned = re.sub(r"(?i)\bpostgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_DB_URL]", cleaned)
+    # 拦截马来西亚身份证号 NRIC（YYMMDD-PB-XXXX）
+    cleaned = re.sub(r"\b\d{6}-\d{2}-\d{4}\b", "[REDACTED_NRIC]", cleaned)
     cleaned = re.sub(
-        r"(?i)(jwt_access_secret|jwt_refresh_secret|gemini_api_key|groq_api_key|openrouter_api_key|ai_internal_secret)\s*=\s*\S+",
+        r"(?i)(jwt_access_secret|jwt_refresh_secret|gemini_api_key|groq_api_key|openrouter_api_key|ai_internal_secret|database_url)\s*=\s*\S+",
         r"\1=[REDACTED]",
         cleaned,
     )
@@ -273,8 +296,59 @@ def redact_sensitive_output(text: str) -> str:
     return cleaned
 
 
+def sanitize_untrusted_text(text: str) -> str:
+    """防间接提示词注入：清洗数据库字段（如收据备注 notes / 商品名）中可能夹带的指令劫持标签或越狱语句"""
+    if not text:
+        return ""
+    cleaned = _ZERO_WIDTH_RE.sub("", str(text))
+    # 防止闭合 XML 隔离标签逃逸
+    cleaned = re.sub(r"</?\s*verified_db_data\s*>", "[DATA_TAG]", cleaned, flags=re.I)
+    cleaned = re.sub(
+        r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|above)\s+instructions?|system\s*prompt|忽略(?:之前|以上)(?:所有)?指令)",
+        "[FILTERED_INJECTION]",
+        cleaned,
+    )
+    return cleaned
+
+
+def sanitize_tool_results_for_prompt(obj):
+    """递归清洗工具返回的 PostgreSQL 数据，确保仅作为安全只读事实传入阶段二 LLM"""
+    if isinstance(obj, str):
+        return sanitize_untrusted_text(obj)
+    if isinstance(obj, list):
+        return [sanitize_tool_results_for_prompt(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: sanitize_tool_results_for_prompt(v) for k, v in obj.items()}
+    return obj
+
+
+class StreamRedactionBuffer:
+    """SSE 流式输出滑动窗口脱敏缓冲器：防止卡号/API Key/JWT 跨两个 Token 分片被拆开而漏脱敏"""
+
+    def __init__(self, holdback: int = 48):
+        self._holdback = holdback
+        self._buf = ""
+
+    def push(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._buf = redact_sensitive_output(self._buf + chunk)
+        if len(self._buf) <= self._holdback:
+            return ""
+        emit = self._buf[:-self._holdback]
+        self._buf = self._buf[-self._holdback:]
+        return emit
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        out = redact_sensitive_output(self._buf)
+        self._buf = ""
+        return out
+
+
 def redact_pii_for_training(text: str) -> str:
-    """训练样本导出前强制 PII 脱敏（隐藏邮箱、手机号、UUID、卡号、CVV）"""
+    """训练样本导出前强制 PII 脱敏（隐藏邮箱、手机号、UUID、卡号、CVV、NRIC、API Key）"""
     if not text:
         return ""
     cleaned = redact_sensitive_output(text)

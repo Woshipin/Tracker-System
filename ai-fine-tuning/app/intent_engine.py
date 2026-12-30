@@ -388,17 +388,58 @@ def plan_with_local_engine(
         if kb_reply:
             return {"status": "reply", "reply": kb_reply, "tool_calls": [], "blocked": False}
 
-    # C. 识别全部 24 个白名单 Function Calling 意图
+    # C. 识别全部 26 个白名单 Function Calling 意图
     planned_call: Optional[Tuple[str, Dict[str, Any]]] = None
 
-    # C1. Budgets & Pace Alerts Review（新模块）
+    # C1. Budgets & Pace Alerts（支持新增/设置预算 budget_set 与查看预算 budgets_review）
     if any(k in lower for k in ["budget", "budgets", "预算", "超支", "预警", "bajet"]):
+        amt = _extract_first_amount(msg)
+        is_set_budget = bool(amt is not None and any(k in lower for k in ["set", "add", "create", "limit", "cap", "设置", "设定", "添加", "增加", "上限", "定个", "tetapkan", "tambah"]))
         m_match = re.search(r"\b(20\d{2}-\d{2})\b", msg)
-        planned_call = ("budgets_review", {"month": m_match.group(1) if m_match else ""})
+        if is_set_budget:
+            pct_match = re.search(r"(\d{1,3})\s*%", msg)
+            alert_pct = int(pct_match.group(1)) if pct_match and 10 <= int(pct_match.group(1)) <= 100 else 80
+            planned_call = (
+                "budget_set",
+                {
+                    "category": infer_expense_category(msg),
+                    "monthly_limit": amt,
+                    "budget_month": m_match.group(1) if m_match else "",
+                    "alert_threshold_pct": alert_pct,
+                },
+            )
+        else:
+            planned_call = ("budgets_review", {"month": m_match.group(1) if m_match else ""})
 
-    # C2. Recurring Bills Review（新模块）
-    elif any(k in lower for k in ["recurring", "周期账单", "周期性", "固定账单", "自动扣款", "bil berulang", "subscription detector"]):
-        planned_call = ("recurring_bills_review", {"status": "all"})
+    # C2. Recurring Bills（支持新增固定支出/固定收入 recurring_bill_add 与查看周期账单 recurring_bills_review）
+    elif any(k in lower for k in ["recurring", "周期账单", "周期性", "固定账单", "固定支出", "固定收入", "fixed expense", "fixed income", "每月自动", "自动扣款", "bil berulang", "subscription detector"]):
+        amt = _extract_first_amount(msg)
+        is_add_recurring = bool(amt is not None and any(k in lower for k in ["add", "set", "create", "schedule", "添加", "新增", "设置", "建一个", "每月", "每周", "每年", "tambah", "tetapkan"]))
+        if is_add_recurring:
+            entry_type = "income" if any(k in lower for k in ["income", "salary", "收入", "薪水", "工资", "pendapatan", "gaji"]) else "expense"
+            freq = (
+                "yearly" if any(k in lower for k in ["yearly", "annual", "每年", "tahunan"])
+                else "weekly" if any(k in lower for k in ["weekly", "每周", "mingguan"])
+                else "daily" if any(k in lower for k in ["daily", "每天", "harian"])
+                else "monthly"
+            )
+            rule_name = re.sub(r"(?i)(?:add|set|create|schedule|recurring|fixed|expense|income|bill|monthly|weekly|yearly|rm|myr|usd|sgd|添加|新增|设置|每月|固定支出|固定收入|周期账单|周期性|tambah|bil\s+berulang|\d+(?:\.\d+)?)", " ", msg)
+            rule_name = re.sub(r"\s+", " ", rule_name).strip(" ,.，。:：-") or ("Monthly Salary" if entry_type == "income" else "Recurring Bill")
+            planned_call = (
+                "recurring_bill_add",
+                {
+                    "rule_name": rule_name[:80],
+                    "entry_type": entry_type,
+                    "amount": amt,
+                    "category": infer_income_category(msg) if entry_type == "income" else infer_expense_category(msg),
+                    "payment_method": infer_payment_method(msg, fallback_pay),
+                    "frequency": freq,
+                    "next_run_date": extract_date_from_text(msg),
+                    "currency": str(user_context.get("currency") or "MYR").upper(),
+                },
+            )
+        else:
+            planned_call = ("recurring_bills_review", {"status": "all"})
 
     # C3. Group Trips & Smart Debt Simplification Review（新模块）
     elif any(k in lower for k in ["group trip", "group trips", "群组", "旅行分账", "旅行账单", "多人群账", "债务简化", "清账", "kumpulan", "percutian"]):
@@ -588,7 +629,14 @@ def plan_with_local_engine(
                 "income_edit",
                 {"match_name": kw_m.group(1).strip() if kw_m else "", "total_amount": amt},
             )
-        elif any(k in lower for k in ["add", "create", "record", "save", "tambah", "rekod", "新增", "添加", "加一笔", "记录", "加进", "存入"]):
+        elif (
+            any(k in lower for k in ["show", "view", "list", "check", "review", "semak", "lihat", "查看", "查一下", "看看"])
+            and _extract_first_amount(msg) is None
+        ):
+            planned_call = ("income_view", {"limit": 10})
+        elif any(k in lower for k in ["add", "create", "log", "save", "tambah", "新增", "添加", "加一笔", "加进", "存入"]) or (
+            any(k in lower for k in ["record", "rekod", "记录"]) and _extract_first_amount(msg) is not None
+        ):
             amt = _extract_first_amount(msg) or 0.0
             ref_m = re.search(r"(?:ref|reference|rujukan|参考号|单号)\s*[:：]?\s*([A-Za-z0-9\-_]+)", msg, re.I)
             name_clean = re.sub(
@@ -941,6 +989,20 @@ def compose_empathetic_tool_reply(
                     f"{mood} {overdue_note}"
                 )
 
+        elif name == "budget_set":
+            b = data.get("budget") or data
+            cat = str(b.get("category", "other")).title()
+            lim = float(b.get("monthly_limit", 0))
+            month = b.get("budget_month", "")
+            pct = b.get("alert_threshold_pct", 80)
+            parts.append(
+                {
+                    "zh": f"已为你设置好 **{month or '本月'}** 的 **{cat}** 月度预算 🎯：上限 **{cur} {lim:,.2f}**，达到 **{pct}%** 时会自动提醒你，消费更有底气！",
+                    "ms": f"Bajet bulanan **{cat}** untuk **{month or 'bulan ini'}** telah ditetapkan 🎯: had **{cur} {lim:,.2f}** dengan amaran pada **{pct}%**!",
+                    "en": f"All set! Your **{cat}** monthly budget for **{month or 'this month'}** is now **{cur} {lim:,.2f}** with an automatic pace alert at **{pct}%** 🎯",
+                }[lang]
+            )
+
         elif name == "budgets_review":
             month = data.get("budget_month", "")
             items = data.get("budgets") or []
@@ -964,6 +1026,21 @@ def compose_empathetic_tool_reply(
                     "en": f"Here's your live **{month}** monthly budget progress 🎯 (Overall used: **{summary.get('overall_used_pct', 0)}%**, Alerts: **{summary.get('alerts_count', 0)}**):\n",
                 }[lang]
                 parts.append(header + "\n".join(lines))
+
+        elif name == "recurring_bill_add":
+            r = data.get("rule") or data
+            rname = str(r.get("rule_name", "Recurring Rule")).title()
+            rtype = "Fixed Income" if str(r.get("entry_type", "")).lower() == "income" else "Fixed Expense"
+            ramt = float(r.get("amount", 0))
+            rfreq = r.get("frequency", "monthly")
+            rnext = r.get("next_run_date", "")
+            parts.append(
+                {
+                    "zh": f"已为你创建周期性规则 🔁：**{rname}**（{rtype}，{rfreq}），金额 **{r.get('currency', cur)} {ramt:,.2f}**，下次入账日 **{rnext}**！",
+                    "ms": f"Peraturan berulang berjaya ditambah 🔁: **{rname}** ({rtype}, {rfreq}) sebanyak **{r.get('currency', cur)} {ramt:,.2f}**, tarikh seterusnya **{rnext}**!",
+                    "en": f"Recurring rule created 🔁: **{rname}** ({rtype}, {rfreq}) for **{r.get('currency', cur)} {ramt:,.2f}**, next scheduled on **{rnext}**!",
+                }[lang]
+            )
 
         elif name == "recurring_bills_review":
             rules = data.get("rules") or []

@@ -4,14 +4,36 @@
 """
 
 import json
+import math
 import re
+from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from .config import KNOWLEDGE_PATH, SFT_DATASET_PATH
 
-# 内存缓存（按文件 mtime 自动刷新，兼顾高性能与即时生效）
+# 内存缓存（按文件 mtime 自动刷新，兼顾高性能与即时生效；BM25 索引同步缓存，毫秒级检索不卡顿）
 _SFT_CACHE: Dict[str, Any] = {"mtime": 0.0, "rows": []}
 _KB_CACHE: Dict[str, Any] = {"mtime": 0.0, "data": None}
+_BM25_CACHE: Dict[str, Any] = {"mtime": 0.0, "docs": [], "idf": {}, "avgdl": 1.0}
+
+# 多语种财务同义词归一化表（让中文、英文、马来文与 Manglish 的同义表达精准命中 Few-Shot 示范）
+_SYNONYM_MAP: Dict[str, str] = {
+    "预算": "budget", "上限": "budget", "限额": "budget", "超支": "budget", "bajet": "budget",
+    "房租": "recurring", "水电": "recurring", "固定账单": "recurring", "固定支出": "recurring", "固定收入": "recurring",
+    "周期账单": "recurring", "自动扣款": "recurring", "bil": "recurring", "berulang": "recurring",
+    "工资": "salary", "薪水": "salary", "薪资": "salary", "收入": "income", "进账": "income", "gaji": "salary", "pendapatan": "income",
+    "支出": "expense", "花销": "expense", "花费": "expense", "开销": "expense", "消费": "expense", "perbelanjaan": "expense", "belanja": "expense",
+    "扣税": "lhdn", "报税": "lhdn", "减免": "lhdn", "税务": "lhdn", "cukai": "lhdn", "pelepasan": "lhdn",
+    "分账": "split", "均摊": "split", "标记好友": "split", "欠款": "split", "还钱": "split", "bahagi": "split", "hutang": "split",
+    "群组": "group", "旅行": "group", "清账": "group", "kumpulan": "group", "percutian": "group",
+    "午餐": "dining", "晚餐": "dining", "早餐": "dining", "咖啡": "dining", "奶茶": "dining", "makan": "dining", "mamak": "dining", "kopi": "dining",
+    "打车": "transport", "汽油": "transport", "油费": "transport", "grab": "transport", "petrol": "transport",
+    "收据": "receipt", "发票": "receipt", "扫描": "scan", "resit": "receipt", "imbas": "scan",
+    "通知": "notification", "逾期": "overdue", "notifikasi": "notification", "tertunggak": "overdue",
+    "套餐": "subscription", "订阅": "subscription", "pelan": "subscription", "langganan": "subscription",
+    "支付卡": "card", "信用卡": "card", "银行卡": "card", "kad": "card",
+    "汇率": "fx", "换算": "fx", "tukaran": "fx",
+}
 
 
 # 1. 加载 Tracker System 真实功能知识库（带 mtime 缓存，确保回答准确不乱编）
@@ -57,39 +79,89 @@ def load_sft_stats() -> Dict:
     return {"total_examples": len(rows), "categories": categories}
 
 
-# 2. 轻量级多语种分词（用于动态 Few-Shot 相似度检索，零第三方重依赖）
-def _tokenize_for_retrieval(text: str) -> set:
+# 2. 轻量级多语种分词 + 同义词归一化（零第三方重依赖，支持 Okapi BM25 检索）
+def _tokenize_for_retrieval(text: str) -> List[str]:
     lower = (text or "").lower()
-    en_ms_words = set(re.findall(r"[a-z0-9_]{2,}", lower))
+    tokens: List[str] = []
+    # 英文/马来文/数字词
+    for w in re.findall(r"[a-z0-9_]{2,}", lower):
+        tokens.append(w)
+        if w in _SYNONYM_MAP:
+            tokens.append(_SYNONYM_MAP[w])
+    # 中文单字与双字词组 + 领域短语同义词映射
     zh_chars = re.findall(r"[\u4e00-\u9fff]", lower)
-    zh_ngrams = set(zh_chars)
+    tokens.extend(zh_chars)
     for i in range(len(zh_chars) - 1):
-        zh_ngrams.add(zh_chars[i] + zh_chars[i + 1])
-    return en_ms_words | zh_ngrams
+        bg = zh_chars[i] + zh_chars[i + 1]
+        tokens.append(bg)
+        if bg in _SYNONYM_MAP:
+            tokens.append(_SYNONYM_MAP[bg])
+    for phrase, canon in _SYNONYM_MAP.items():
+        if len(phrase) >= 3 and phrase in lower:
+            tokens.append(canon)
+    return tokens
 
 
-def retrieve_few_shot_examples(user_message: str, top_k: int = 3) -> List[Dict[str, Any]]:
-    """根据用户当前提问，从 SFT 样本集（含已审核的脱敏历史样本）动态检索最相关的 Top-K 示范"""
-    query_tokens = _tokenize_for_retrieval(user_message)
-    if not query_tokens:
-        return []
+def _ensure_bm25_index() -> Dict[str, Any]:
+    """按文件 mtime 懒构建并缓存 Okapi BM25 倒排索引，单次检索耗时 < 1ms"""
+    rows = load_sft_rows()
+    mtime = _SFT_CACHE["mtime"]
+    if _BM25_CACHE["docs"] and _BM25_CACHE["mtime"] == mtime:
+        return _BM25_CACHE
 
-    scored = []
-    for row in load_sft_rows():
+    docs = []
+    df: Dict[str, int] = {}
+    total_len = 0
+    for row in rows:
         msgs = row.get("messages") or []
         user_turns = [m.get("content", "") for m in msgs if m.get("role") == "user"]
         if not user_turns:
             continue
         sample_text = " ".join(user_turns) + " " + str(row.get("category", ""))
-        sample_tokens = _tokenize_for_retrieval(sample_text)
-        if not sample_tokens:
+        toks = _tokenize_for_retrieval(sample_text)
+        if not toks:
             continue
-        overlap = len(query_tokens & sample_tokens)
-        if overlap == 0:
-            continue
-        # Jaccard + 重叠权重，优先精准匹配相同意图/语种的案例
-        score = overlap / ((len(query_tokens) + len(sample_tokens)) ** 0.5)
-        scored.append((score, row))
+        tf = Counter(toks)
+        total_len += len(toks)
+        for term in tf.keys():
+            df[term] = df.get(term, 0) + 1
+        docs.append({"row": row, "tf": tf, "len": len(toks)})
+
+    n_docs = max(1, len(docs))
+    avgdl = total_len / n_docs if docs else 1.0
+    idf = {term: math.log(1.0 + (n_docs - freq + 0.5) / (freq + 0.5)) for term, freq in df.items()}
+    _BM25_CACHE["mtime"] = mtime
+    _BM25_CACHE["docs"] = docs
+    _BM25_CACHE["idf"] = idf
+    _BM25_CACHE["avgdl"] = avgdl
+    return _BM25_CACHE
+
+
+def retrieve_few_shot_examples(user_message: str, top_k: int = 3) -> List[Dict[str, Any]]:
+    """使用 Okapi BM25 + 多语种同义词归一化，从 SFT 样本集动态检索最相关的 Top-K 示范"""
+    query_tokens = set(_tokenize_for_retrieval(user_message))
+    if not query_tokens:
+        return []
+
+    index = _ensure_bm25_index()
+    idf = index["idf"]
+    avgdl = index["avgdl"]
+    k1 = 1.5
+    b = 0.75
+
+    scored = []
+    for doc in index["docs"]:
+        tf = doc["tf"]
+        dl = doc["len"]
+        score = 0.0
+        for q in query_tokens:
+            freq = tf.get(q, 0)
+            if freq <= 0:
+                continue
+            denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
+            score += idf.get(q, 0.0) * ((freq * (k1 + 1.0)) / denom)
+        if score > 0.0:
+            scored.append((score, doc["row"]))
 
     scored.sort(key=lambda x: x[0], reverse=True)
     return [row for _, row in scored[:top_k]]
