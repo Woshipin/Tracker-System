@@ -4,8 +4,9 @@
  * 停止：Ctrl + C
  */
 
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const isWin = process.platform === 'win32';
@@ -85,9 +86,66 @@ function stopAll() {
 process.on('SIGINT', stopAll);
 process.on('SIGTERM', stopAll);
 
+function resolveAdbExecutable() {
+  const candidates = [];
+  if (isWin) {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools', 'adb.exe'));
+    }
+    if (process.env.ANDROID_HOME) {
+      candidates.push(path.join(process.env.ANDROID_HOME, 'platform-tools', 'adb.exe'));
+    }
+    candidates.push('adb.exe');
+  } else {
+    if (process.env.ANDROID_HOME) {
+      candidates.push(path.join(process.env.ANDROID_HOME, 'platform-tools', 'adb'));
+    }
+    candidates.push(path.join(os.homedir(), 'Library', 'Android', 'sdk', 'platform-tools', 'adb'));
+    candidates.push(path.join(os.homedir(), 'Android', 'Sdk', 'platform-tools', 'adb'));
+    candidates.push('adb');
+  }
+  return candidates.find((p) => !path.isAbsolute(p) || fs.existsSync(p)) || null;
+}
+
+/**
+ * 自动为已连接的 Android 真机/设备映射 localhost:5000（及 8001），让真机 App 可直接访问电脑本地后端。
+ * 若未安装 adb 或未连接手机，会静默跳过，不影响本地 Web/Backend 启动。
+ */
+function setupAndroidUsbPortReverse() {
+  const adbExe = resolveAdbExecutable();
+  if (!adbExe) return;
+
+  execFile(adbExe, ['devices'], { timeout: 4000 }, (err, stdout) => {
+    if (err || !stdout) return;
+    const serials = stdout
+      .split(/\r?\n/)
+      .slice(1)
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => parts.length >= 2 && parts[1] === 'device')
+      .map((parts) => parts[0]);
+
+    if (serials.length === 0) {
+      process.stdout.write('\x1b[34m[ADB]\x1b[0m No physical Android device detected (skipping tcp:5000 reverse).\n');
+      return;
+    }
+
+    for (const serial of serials) {
+      execFile(adbExe, ['-s', serial, 'reverse', 'tcp:5000', 'tcp:5000'], { timeout: 4000 }, (revErr) => {
+        if (revErr) {
+          process.stdout.write(`\x1b[33m[ADB]\x1b[0m Failed to reverse tcp:5000 on ${serial}: ${revErr.message}\n`);
+        } else {
+          process.stdout.write(`\x1b[34m[ADB]\x1b[0m Port reverse active on ${serial}: device 127.0.0.1:5000 -> host localhost:5000\n`);
+        }
+      });
+    }
+  });
+}
+
 console.log(
   `Starting Tracker System App in VS Code terminal (${skipAi ? 'Backend :5000 + Frontend :3000' : 'AI-Python :8001 + Backend :5000 + Frontend :3000'})... Press Ctrl+C to stop all.\n`
 );
+
+setupAndroidUsbPortReverse();
 
 for (const svc of services) {
   const child = spawn(svc.cmd, svc.args, {
