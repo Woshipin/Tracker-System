@@ -61,7 +61,7 @@ jobs:
   deploy-cloud-run:
     name: CD - Deploy AI & Backend to Google Cloud Run
     needs: [ci-frontend, ci-backend, ci-ai]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.GCP_SA_KEY != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ENABLE_CLOUD_RUN_CD == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -107,7 +107,7 @@ jobs:
   deploy-vercel:
     name: CD - Deploy Next.js Frontend to Vercel
     needs: [ci-frontend, deploy-cloud-run]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.VERCEL_TOKEN != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ENABLE_VERCEL_CD == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,11 +123,24 @@ jobs:
   notify-email:
     name: Notify - Email Deploy Status
     needs: [ci-frontend, ci-backend, ci-ai, deploy-cloud-run, deploy-vercel]
-    if: always() && github.event_name == 'push' && secrets.MAIL_USERNAME != '' && secrets.MAIL_PASSWORD != ''
+    if: always() && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
+      - name: Check Mail Secrets Configured
+        id: mail_cfg
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASS: ${{ secrets.MAIL_PASSWORD }}
+        run: |
+          if [[ -n "$MAIL_USER" && -n "$MAIL_PASS" ]]; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          else
+            echo "enabled=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: Compute Overall CI/CD Status
         id: status
+        if: steps.mail_cfg.outputs.enabled == 'true'
         run: |
           FAILED_JOBS=""
           for pair in \
@@ -154,6 +167,7 @@ jobs:
           fi
 
       - name: Send Email Notification
+        if: steps.mail_cfg.outputs.enabled == 'true'
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: ${{ secrets.MAIL_HOST || 'smtp.gmail.com' }}
