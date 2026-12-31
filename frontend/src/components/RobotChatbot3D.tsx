@@ -18,13 +18,13 @@ import {
   ThumbsUp,
   ThumbsDown,
 } from 'lucide-react';
-import { apiRequest, getStoredToken, withMinDelay } from '@/lib/api';
+import { apiRequest, fetchApiWithFallback, getStoredToken, withMinDelay } from '@/lib/api';
 import { useAlert } from './AlertProvider';
 import { useAuth } from './AuthProvider';
 import { useLanguage } from './LanguageProvider';
 import { LoadingButton } from './LoadingButton';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+// AI SSE 流式接口统一走 fetchApiWithFallback（本地优先，失败自动回退生产后端）
 
 interface ChatMessage {
   id: string;
@@ -385,7 +385,7 @@ export function RobotChatbot3D({
 
     try {
       const token = getStoredToken();
-      const res = await fetch(`${API_BASE}/dashboard/ai-chat/stream`, {
+      const res = await fetchApiWithFallback('/dashboard/ai-chat/stream', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

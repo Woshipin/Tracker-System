@@ -41,6 +41,7 @@ import {
   WalletCards,
   Settings,
   ChevronDown,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useAlert } from './AlertProvider';
@@ -48,6 +49,12 @@ import { BrandLoader } from './BrandLoader';
 import { Modal } from './Modal';
 import { RobotChatbot3D, Robot3DAvatar } from './RobotChatbot3D';
 import { PreferenceControls } from './PreferenceControls';
+import {
+  APP_VERSION,
+  checkWebVersion,
+  performWebHardRefresh,
+  WebVersionStatus,
+} from '@/lib/version';
 
 interface NavItem {
   href: string;
@@ -182,6 +189,41 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
     BILLING_DROPDOWN_NAV.some((item) => pathname === item.href)
   );
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<WebVersionStatus>({
+    currentVersion: APP_VERSION,
+    latestVersion: APP_VERSION,
+    hasUpdate: false,
+    releaseNotes: '',
+    updatedAt: '',
+  });
+  const [checkingVersion, setCheckingVersion] = useState(false);
+
+  useEffect(() => {
+    checkWebVersion().then(setVersionInfo).catch(() => {});
+  }, []);
+
+  const handleVersionUpdateClick = async () => {
+    if (versionInfo.hasUpdate) {
+      await performWebHardRefresh(versionInfo.latestVersion);
+      return;
+    }
+    if (checkingVersion) return;
+    setCheckingVersion(true);
+    try {
+      const latest = await checkWebVersion();
+      setVersionInfo(latest);
+      if (latest.hasUpdate) {
+        showSuccess(
+          'New Version Available',
+          `Version ${latest.latestVersion} is ready. Click the update icon again to refresh.`
+        );
+      } else {
+        showSuccess('Up To Date', `You are running the latest Version ${latest.currentVersion}.`);
+      }
+    } finally {
+      setCheckingVersion(false);
+    }
+  };
   const navScrollRef = useRef<HTMLElement | null>(null);
 
   const isPublic = PUBLIC_PATHS.has(pathname) || pathname.startsWith('/pay/');
@@ -592,6 +634,39 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                 </div>
               </div>
             )}
+
+            {/* Version 1.0.1 分区与更新图标按钮 */}
+            {!collapsed && (
+              <div className="mt-2 px-3 py-2 rounded-xl bg-white/90 dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono font-bold text-[#334155] dark:text-[#E2E8F0]">
+                    Version {versionInfo.currentVersion}
+                  </div>
+                  {versionInfo.hasUpdate && (
+                    <div className="text-[10px] font-semibold text-[#D97706] dark:text-amber-400">
+                      v{versionInfo.latestVersion} Available
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleVersionUpdateClick}
+                  disabled={checkingVersion}
+                  title={
+                    versionInfo.hasUpdate
+                      ? `Update to Version ${versionInfo.latestVersion}`
+                      : 'Check for updates'
+                  }
+                  className={`p-1.5 rounded-lg border transition shrink-0 ${
+                    versionInfo.hasUpdate
+                      ? 'bg-[#059669] border-[#10B981] text-white hover:opacity-90'
+                      : 'bg-[#F8FAFC] dark:bg-[#1E293B] border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingVersion ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -757,6 +832,35 @@ export function PersistentAppLayout({ children }: { children: React.ReactNode })
                     {user.roleLabel}
                   </span>
                 </div>
+              </div>
+              <div className="mt-2 px-3 py-2 rounded-xl bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono font-bold text-[#334155] dark:text-[#E2E8F0]">
+                    Version {versionInfo.currentVersion}
+                  </div>
+                  {versionInfo.hasUpdate && (
+                    <div className="text-[10px] font-semibold text-[#D97706] dark:text-amber-400">
+                      v{versionInfo.latestVersion} Available
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleVersionUpdateClick}
+                  disabled={checkingVersion}
+                  title={
+                    versionInfo.hasUpdate
+                      ? `Update to Version ${versionInfo.latestVersion}`
+                      : 'Check for updates'
+                  }
+                  className={`p-1.5 rounded-lg border transition shrink-0 ${
+                    versionInfo.hasUpdate
+                      ? 'bg-[#059669] border-[#10B981] text-white hover:opacity-90'
+                      : 'bg-[#F8FAFC] dark:bg-[#1E293B] border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingVersion ? 'animate-spin' : ''}`} />
+                </button>
               </div>
             </div>
           </div>

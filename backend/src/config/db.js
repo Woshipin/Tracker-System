@@ -24,11 +24,10 @@ const useCloudSsl =
   /sslmode=(require|verify-full|verify-ca)/i.test(rawCloudUrl) ||
   /neon\.tech/i.test(rawCloudUrl);
 
-const hasLocalConfig = Boolean((process.env.DB_HOST || '').trim()) || !rawCloudUrl;
+// 除 Cloud Run 生产容器（K_SERVICE）或显式设置 DB_PREFER_LOCAL=false 外，一律优先尝试本地 PostgreSQL，不可用时自动无缝回退云端 Neon DB
 const preferLocal =
   !process.env.K_SERVICE &&
-  String(process.env.DB_PREFER_LOCAL || 'true').toLowerCase() !== 'false' &&
-  hasLocalConfig;
+  String(process.env.DB_PREFER_LOCAL || 'true').toLowerCase() !== 'false';
 
 const localPoolConfig = {
   host: process.env.DB_HOST || 'localhost',

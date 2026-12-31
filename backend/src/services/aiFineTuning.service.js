@@ -2,12 +2,22 @@
  * 文件说明：Python AI 微调微服务 HTTP 客户端（连接 ai-fine-tuning 端口 8001，支持可选 X-Internal-AI-Key 内部密钥鉴权）
  */
 
-const AI_BASE_URL = (process.env.AI_FINE_TUNING_URL || 'http://127.0.0.1:8001').replace(/\/$/, '');
-const isLocalAiUrl = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(AI_BASE_URL);
-const AI_FALLBACK_URL = (
+const LOCAL_AI_URL = (process.env.AI_LOCAL_URL || 'http://127.0.0.1:8001').replace(/\/$/, '');
+const ENV_AI_URL = (process.env.AI_FINE_TUNING_URL || '').trim().replace(/\/$/, '');
+const PROD_AI_URL = (
   process.env.AI_FINE_TUNING_FALLBACK_URL ||
-  (!process.env.K_SERVICE && isLocalAiUrl ? 'https://tracker-system-ai-679746184691.us-central1.run.app' : '')
+  (ENV_AI_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(ENV_AI_URL)
+    ? ENV_AI_URL
+    : 'https://tracker-system-ai-679746184691.us-central1.run.app')
 ).replace(/\/$/, '');
+const AI_PREFER_LOCAL =
+  !process.env.K_SERVICE &&
+  String(process.env.AI_PREFER_LOCAL || 'true').toLowerCase() !== 'false';
+
+const AI_BASE_URL = AI_PREFER_LOCAL
+  ? LOCAL_AI_URL
+  : (ENV_AI_URL || PROD_AI_URL);
+const AI_FALLBACK_URL = AI_PREFER_LOCAL ? PROD_AI_URL : '';
 
 // 1. 构建调用 Python AI 微服务的标准请求头（若配置了 AI_INTERNAL_SECRET 则自动附带校验头）
 function getPythonAiHeaders() {

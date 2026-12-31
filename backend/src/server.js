@@ -131,6 +131,39 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// 5b. 公开版本检查接口（Web 与 Mobile 启动/登录时自动检查是否为最新版本，支持环境变量热更新版本号与 APK 下载地址）
+app.get('/api/system/version', (req, res) => {
+  const defaultVersion = '1.0.1';
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return res.json({
+    web: {
+      latestVersion: (process.env.WEB_LATEST_VERSION || defaultVersion).trim(),
+      releaseNotes: (
+        process.env.WEB_RELEASE_NOTES ||
+        'Version 1.0.1 — Local-first API failover, Notification sections & UI improvements.'
+      ).trim(),
+      updatedAt: process.env.VERSION_UPDATED_AT || '2026-12-31T00:00:00Z',
+    },
+    mobile: {
+      latestVersion: (process.env.MOBILE_LATEST_VERSION || defaultVersion).trim(),
+      minSupportedVersion: (process.env.MOBILE_MIN_VERSION || '1.0.0').trim(),
+      androidDownloadUrl: (
+        process.env.MOBILE_ANDROID_DOWNLOAD_URL ||
+        'https://github.com/Woshipin/Tracker-System/releases/latest'
+      ).trim(),
+      iosDownloadUrl: (
+        process.env.MOBILE_IOS_DOWNLOAD_URL ||
+        'https://github.com/Woshipin/Tracker-System/releases/latest'
+      ).trim(),
+      releaseNotes: (
+        process.env.MOBILE_RELEASE_NOTES ||
+        'Version 1.0.1 — Animated login hero, Notification sections, Web-parity Role Settings & 3D brand loader.'
+      ).trim(),
+      updatedAt: process.env.VERSION_UPDATED_AT || '2026-12-31T00:00:00Z',
+    },
+  });
+});
+
 // 6. 挂载业务模块 API 路由
 app.use('/api/auth', authRoutes);
 app.use('/api/users', usersRoutes);

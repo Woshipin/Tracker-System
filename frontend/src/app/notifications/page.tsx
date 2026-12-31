@@ -4,7 +4,18 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Bell, BellOff, BellRing, Check, CheckCheck, CheckCircle2, Eye, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  BellRing,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  Eye,
+  Trash2,
+} from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
 import { formatCurrency, formatDate, formatDateTime, formatLabel, getCurrentMonthDateRange } from '@/lib/format';
@@ -96,6 +107,50 @@ export default function NotificationsPage() {
   const [selectedReadIds, setSelectedReadIds] = useState<Record<string, boolean>>({});
   const [deleteTargetIds, setDeleteTargetIds] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
+  const [openSections, setOpenSections] = useState<{ unread: boolean; read: boolean }>({
+    unread: true,
+    read: true,
+  });
+
+  // 根据通知类型/标题生成统一的分类标签，方便在分区中快速识别
+  const getCategoryTag = (n: NotificationItem): { label: string; className: string } => {
+    const type = (n.type || '').toLowerCase();
+    const title = (n.title || '').toLowerCase();
+    if (type === 'split_tagged') {
+      return {
+        label: 'Friend Tagged You',
+        className: 'bg-[#FEF3C7] text-[#B45309] dark:bg-amber-950/50 dark:text-amber-300',
+      };
+    }
+    if (type === 'split_paid') {
+      return {
+        label: 'Friend Paid',
+        className: 'bg-[#ECFDF5] text-[#065F46] dark:bg-emerald-950/50 dark:text-emerald-300',
+      };
+    }
+    if (type.includes('budget') || title.includes('budget')) {
+      return {
+        label: 'Budget Alert',
+        className: 'bg-[#FEF2F2] text-[#B91C1C] dark:bg-red-950/50 dark:text-red-300',
+      };
+    }
+    if (type.includes('trip') || title.includes('trip')) {
+      return {
+        label: 'Trip Split',
+        className: 'bg-[#EEF2FF] text-[#3730A3] dark:bg-indigo-950/50 dark:text-indigo-300',
+      };
+    }
+    if (type.includes('split') || title.includes('split')) {
+      return {
+        label: 'Friend Split',
+        className: 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-sky-950/50 dark:text-sky-300',
+      };
+    }
+    return {
+      label: 'System',
+      className: 'bg-[#F1F5F9] text-[#475569] dark:bg-[#1E293B] dark:text-[#CBD5E1]',
+    };
+  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -441,134 +496,224 @@ export default function NotificationsPage() {
           }
         />
 
-        {/* 7. 通知列表（最新数据永远排在最上面） */}
-        <div className="ledger-card overflow-hidden">
-          {loading ? (
-            <div className="p-8 text-center text-sm text-[#64748B]">Loading Notifications...</div>
-          ) : items.length === 0 ? (
-            <div className="p-12 text-center space-y-2">
-              <Bell className="w-6 h-6 text-[#111827] mx-auto" />
-              <div className="text-sm font-semibold text-[#0F172A]">No Notifications Found</div>
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-col">
-                {items.map((n) => {
-                  const isHighlighted = highlightedNotifId === n.id;
-                  const isChecked = Boolean(selectedReadIds[n.id]);
-                  return (
-                    <div
-                      key={n.id}
-                      ref={(el) => {
-                        notifRefs.current[n.id] = el;
-                      }}
-                      onClick={() => {
-                        if (isHighlighted) setHighlightedNotifId(null);
-                      }}
-                      className={`px-4 sm:px-5 py-4 border-b border-[#F1F5F9] dark:border-[#243045] last:border-b-0 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
-                        isHighlighted
-                          ? 'bg-amber-50/80 dark:bg-amber-950/35 ring-2 ring-inset ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.35)]'
-                          : n.isRead
-                          ? 'bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60'
-                          : 'bg-sky-50/80 dark:bg-slate-800/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <input
-                          type="checkbox"
-                          disabled={!n.isRead}
-                          checked={isChecked}
-                          onChange={(e) =>
-                            setSelectedReadIds((prev) => ({ ...prev, [n.id]: e.target.checked }))
-                          }
-                          title={
-                            n.isRead
-                              ? 'Select read notification for delete'
-                              : 'Unread notifications cannot be deleted'
-                          }
-                          className={`mt-1 w-4 h-4 accent-[#111827] shrink-0 ${
-                            !n.isRead ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
-                          }`}
-                        />
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold text-sm text-[#0F172A] break-words">
-                              {n.title}
+        {/* 7. 通知列表（按 Unread / Read 分区展示，最新数据永远排在最上面） */}
+        {loading ? (
+          <div className="ledger-card p-8 text-center text-sm text-[#64748B]">Loading Notifications...</div>
+        ) : items.length === 0 ? (
+          <div className="ledger-card p-12 text-center space-y-2">
+            <Bell className="w-6 h-6 text-[#111827] dark:text-[#F8FAFC] mx-auto" />
+            <div className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">No Notifications Found</div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {(() => {
+              const unreadList = items.filter((n) => !n.isRead);
+              const readList = items.filter((n) => n.isRead);
+
+              const renderRow = (n: NotificationItem) => {
+                const isHighlighted = highlightedNotifId === n.id;
+                const isChecked = Boolean(selectedReadIds[n.id]);
+                const tag = getCategoryTag(n);
+                return (
+                  <div
+                    key={n.id}
+                    ref={(el) => {
+                      notifRefs.current[n.id] = el;
+                    }}
+                    onClick={() => {
+                      if (isHighlighted) setHighlightedNotifId(null);
+                    }}
+                    className={`px-4 sm:px-5 py-4 border-b border-[#F1F5F9] dark:border-[#243045] last:border-b-0 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
+                      isHighlighted
+                        ? 'bg-amber-50/80 dark:bg-amber-950/35 ring-2 ring-inset ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.35)]'
+                        : n.isRead
+                        ? 'bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60'
+                        : 'bg-sky-50/70 dark:bg-slate-800/75 border-l-4 border-l-sky-500 dark:border-l-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        disabled={!n.isRead}
+                        checked={isChecked}
+                        onChange={(e) =>
+                          setSelectedReadIds((prev) => ({ ...prev, [n.id]: e.target.checked }))
+                        }
+                        title={
+                          n.isRead
+                            ? 'Select read notification for delete'
+                            : 'Unread notifications cannot be deleted'
+                        }
+                        className={`mt-1 w-4 h-4 accent-[#111827] shrink-0 ${
+                          !n.isRead ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                      />
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-sm text-[#0F172A] dark:text-[#F8FAFC] break-words">
+                            {n.title}
+                          </span>
+                          {!n.isRead && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EF4444] text-white">
+                              Unread
                             </span>
-                            {!n.isRead && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EF4444] text-white">
-                                Unread
-                              </span>
-                            )}
-                            {n.type === 'split_tagged' && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FEF3C7] text-[#B45309]">
-                                Friend Tagged You
-                              </span>
-                            )}
-                            {n.type === 'split_paid' && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#ECFDF5] text-[#065F46]">
-                                Friend Paid
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#475569] leading-relaxed break-words">{n.message}</p>
-                          <div className="text-[11px] text-[#94A3B8] tabular-nums">
-                            {formatDateTime(n.createdAt)}
-                          </div>
+                          )}
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${tag.className}`}>
+                            {tag.label}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#475569] dark:text-[#CBD5E1] leading-relaxed break-words">
+                          {n.message}
+                        </p>
+                        <div className="text-[11px] text-[#94A3B8] tabular-nums">
+                          {formatDateTime(n.createdAt)}
                         </div>
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setViewItem(n)}
-                          className="btn-secondary py-1.5 px-2.5 text-xs"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>View</span>
-                        </button>
-                        {!n.isRead && (
-                          <button
-                            type="button"
-                            onClick={() => markOneRead(n.id)}
-                            className="btn-primary py-1.5 px-2.5 text-xs"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Read</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={!n.isRead}
-                          onClick={() => setDeleteTargetIds([n.id])}
-                          title={
-                            n.isRead
-                              ? 'Delete Read Notification'
-                              : 'Read this notification first before deleting'
-                          }
-                          className={`btn-secondary py-1.5 px-2 text-xs ${
-                            n.isRead
-                              ? 'text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2] dark:text-red-400'
-                              : 'opacity-40 cursor-not-allowed'
-                          }`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
                     </div>
-                  );
-                })}
-              </div>
-              <PaginationBar
-                page={pagination.page}
-                totalPages={pagination.totalPages}
-                totalItems={pagination.total}
-                pageSize={pagination.limit}
-                onPageChange={setPage}
-              />
-            </>
-          )}
-        </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewItem(n)}
+                        className="btn-secondary py-1.5 px-2.5 text-xs"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>View</span>
+                      </button>
+                      {!n.isRead && (
+                        <button
+                          type="button"
+                          onClick={() => markOneRead(n.id)}
+                          className="btn-primary py-1.5 px-2.5 text-xs"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Read</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!n.isRead}
+                        onClick={() => setDeleteTargetIds([n.id])}
+                        title={
+                          n.isRead
+                            ? 'Delete Read Notification'
+                            : 'Read this notification first before deleting'
+                        }
+                        className={`btn-secondary py-1.5 px-2 text-xs ${
+                          n.isRead
+                            ? 'text-[#DC2626] hover:border-[#FCA5A5] hover:bg-[#FEF2F2] dark:text-red-400'
+                            : 'opacity-40 cursor-not-allowed'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
+                <>
+                  {/* Section 1: Unread Notifications */}
+                  {unreadList.length > 0 && (
+                    <div className="ledger-card overflow-hidden border-sky-200/80 dark:border-sky-500/30">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setOpenSections((s) => ({ ...s, unread: !s.unread }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setOpenSections((s) => ({ ...s, unread: !s.unread }));
+                          }
+                        }}
+                        className="px-4 sm:px-5 py-3.5 bg-sky-50/70 dark:bg-sky-950/30 border-b border-[#E5E7EB] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-sky-500/15 dark:bg-sky-500/20 border border-sky-500/30 flex items-center justify-center shrink-0">
+                            <BellRing className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="font-display font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
+                                Unread Notifications
+                              </h3>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EF4444] text-white">
+                                {unreadList.length}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#64748B]">
+                              Action required &amp; new alerts on this page
+                            </p>
+                          </div>
+                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                            openSections.unread ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </div>
+                      {openSections.unread && <div className="flex flex-col">{unreadList.map(renderRow)}</div>}
+                    </div>
+                  )}
+
+                  {/* Section 2: Read Notifications */}
+                  {readList.length > 0 && (
+                    <div className="ledger-card overflow-hidden">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setOpenSections((s) => ({ ...s, read: !s.read }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setOpenSections((s) => ({ ...s, read: !s.read }));
+                          }
+                        }}
+                        className="px-4 sm:px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#0F172A]/70 border-b border-[#E5E7EB] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-[#F1F5F9] dark:bg-[#1E293B] border border-[#E2E8F0] dark:border-[#334155] flex items-center justify-center shrink-0">
+                            <CheckCircle2 className="w-4 h-4 text-[#059669] dark:text-emerald-400" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="font-display font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
+                                Read Notifications
+                              </h3>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E2E8F0] dark:bg-[#1E293B] text-[#334155] dark:text-[#CBD5E1]">
+                                {readList.length}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#64748B]">
+                              Reviewed history · Select items to bulk delete
+                            </p>
+                          </div>
+                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-[#64748B] transition-transform duration-200 ${
+                            openSections.read ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </div>
+                      {openSections.read && <div className="flex flex-col">{readList.map(renderRow)}</div>}
+                    </div>
+                  )}
+
+                  <div className="ledger-card overflow-hidden">
+                    <PaginationBar
+                      page={pagination.page}
+                      totalPages={pagination.totalPages}
+                      totalItems={pagination.total}
+                      pageSize={pagination.limit}
+                      onPageChange={setPage}
+                    />
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        )}
       </div>
 
       {/* 查看通知详情居中弹窗 */}

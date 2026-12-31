@@ -3,23 +3,50 @@
  */
 'use client';
 
-const PRIMARY_API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
-const FALLBACK_API_BASE = (
-  process.env.NEXT_PUBLIC_FALLBACK_API_URL || 'https://tracker-system-backend-679746184691.us-central1.run.app/api'
+const LOCAL_API_BASE = 'http://localhost:5000/api';
+const ENV_API_URL = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/$/, '');
+const PRODUCTION_API_BASE = (
+  process.env.NEXT_PUBLIC_FALLBACK_API_URL ||
+  (ENV_API_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(ENV_API_URL)
+    ? ENV_API_URL
+    : 'https://tracker-system-backend-679746184691.us-central1.run.app/api')
 ).replace(/\/$/, '');
-let activeApiBase = PRIMARY_API_BASE;
 
-async function fetchApiWithFallback(path: string, init: RequestInit): Promise<Response> {
+// 优先尝试本地 Backend API（localhost:5000），若本地未启动则自动无缝回退到 Production Cloud Run API
+let activeApiBase = LOCAL_API_BASE;
+
+export function getActiveApiBase(): string {
+  return activeApiBase;
+}
+
+export async function fetchApiWithFallback(path: string, init: RequestInit = {}): Promise<Response> {
   const isLocalTarget = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(activeApiBase);
-  try {
-    return await fetch(`${activeApiBase}${path}`, init);
-  } catch (err) {
-    if (isLocalTarget && FALLBACK_API_BASE && FALLBACK_API_BASE !== activeApiBase) {
-      activeApiBase = FALLBACK_API_BASE;
-      return await fetch(`${activeApiBase}${path}`, init);
+  if (isLocalTarget && PRODUCTION_API_BASE && PRODUCTION_API_BASE !== activeApiBase) {
+    // 探测本地接口时使用短连接超时（2.5s），本地未启动时秒级切换至生产后端
+    const probeController = new AbortController();
+    const timer = setTimeout(() => probeController.abort(), 2500);
+    const parentSignal = init.signal;
+    const onParentAbort = () => probeController.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) probeController.abort();
+      else parentSignal.addEventListener('abort', onParentAbort, { once: true });
     }
-    throw err;
+    try {
+      const res = await fetch(`${activeApiBase}${path}`, {
+        ...init,
+        signal: probeController.signal,
+      });
+      return res;
+    } catch (err) {
+      if (parentSignal?.aborted) throw err;
+      activeApiBase = PRODUCTION_API_BASE;
+      return await fetch(`${activeApiBase}${path}`, init);
+    } finally {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
+  return await fetch(`${activeApiBase}${path}`, init);
 }
 const TOKEN_KEY = 'tracker_system_access_token';
 const REFRESH_KEY = 'tracker_system_refresh_token';

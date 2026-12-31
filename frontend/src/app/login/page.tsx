@@ -19,8 +19,18 @@ import {
   Activity,
   Crown,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest, withMinDelay } from '@/lib/api';
+import {
+  APP_VERSION,
+  checkWebVersion,
+  isUpdateDismissedFor,
+  markUpdateDismissedFor,
+  performWebHardRefresh,
+  WebVersionStatus,
+} from '@/lib/version';
+import { Modal } from '@/components/Modal';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -41,6 +51,15 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false);
   const [errors, setErrors] = useState<{ identifier?: string; password?: string }>({});
   const [submitting, setSubmitting] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<WebVersionStatus>({
+    currentVersion: APP_VERSION,
+    latestVersion: APP_VERSION,
+    hasUpdate: false,
+    releaseNotes: '',
+    updatedAt: '',
+  });
+  const [showUpdateAlert, setShowUpdateAlert] = useState(false);
+  const [checkingVersion, setCheckingVersion] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -50,7 +69,34 @@ export default function LoginPage() {
         setRememberMe(true);
       }
     }
+    // 登录页启动时自动检查 Web 版本，若发现旧版本则弹出更新提示（支持立刻刷新或稍后去 Version 处更新）
+    checkWebVersion().then((info) => {
+      setVersionInfo(info);
+      if (info.hasUpdate && !isUpdateDismissedFor(info.latestVersion)) {
+        setShowUpdateAlert(true);
+      }
+    });
   }, []);
+
+  const handleVersionAction = async () => {
+    if (versionInfo.hasUpdate) {
+      await performWebHardRefresh(versionInfo.latestVersion);
+      return;
+    }
+    if (checkingVersion) return;
+    setCheckingVersion(true);
+    try {
+      const info = await checkWebVersion();
+      setVersionInfo(info);
+      if (info.hasUpdate) {
+        setShowUpdateAlert(true);
+      } else {
+        showSuccess('Up To Date', `You are running the latest Version ${info.currentVersion}.`);
+      }
+    } finally {
+      setCheckingVersion(false);
+    }
+  };
 
   // 2. 表单验证（红框 + 红色错误提示，密码至少 8 位）
   const validate = () => {
@@ -352,9 +398,86 @@ export default function LoginPage() {
                 Create Account
               </Link>
             </div>
+
+            {/* Version 1.0.1 分区与手动更新图标按钮 */}
+            <div className="pt-3 border-t border-[#F1F5F9] dark:border-[#1E293B] flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-[#64748B]">
+                <span className="font-mono font-semibold text-[#334155] dark:text-[#CBD5E1]">
+                  Version {versionInfo.currentVersion}
+                </span>
+                {versionInfo.hasUpdate && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEF3C7] text-[#B45309] dark:bg-amber-950/60 dark:text-amber-300">
+                    v{versionInfo.latestVersion} Ready
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleVersionAction}
+                disabled={checkingVersion}
+                title={
+                  versionInfo.hasUpdate
+                    ? `Update to Version ${versionInfo.latestVersion}`
+                    : 'Check for updates'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${
+                  versionInfo.hasUpdate
+                    ? 'bg-[#0F172A] text-white border-[#0F172A] dark:bg-emerald-600 dark:border-emerald-500 hover:opacity-90'
+                    : 'bg-[#F8FAFC] dark:bg-[#1E293B] text-[#475569] dark:text-[#CBD5E1] border-[#E2E8F0] dark:border-[#334155] hover:text-[#0F172A]'
+                }`}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingVersion ? 'animate-spin' : ''}`} />
+                <span>{versionInfo.hasUpdate ? 'Update' : 'Check'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* 检测到旧版本时的更新提示弹窗（支持立即刷新更新，或稍后前往 Version 区更新） */}
+      <Modal
+        open={showUpdateAlert}
+        onClose={() => {
+          markUpdateDismissedFor(versionInfo.latestVersion);
+          setShowUpdateAlert(false);
+        }}
+        title="New Version Available"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-500/30 space-y-1.5">
+            <div className="font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
+              Version {versionInfo.latestVersion} is now available
+            </div>
+            <p className="text-[#475569] dark:text-[#CBD5E1] leading-relaxed">
+              You are currently using older <strong>Version {versionInfo.currentVersion}</strong>. Refresh now to load the latest version, or update anytime later from the Version section.
+            </p>
+            {versionInfo.releaseNotes && (
+              <p className="text-[11px] text-[#64748B] pt-1">{versionInfo.releaseNotes}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                markUpdateDismissedFor(versionInfo.latestVersion);
+                setShowUpdateAlert(false);
+              }}
+              className="btn-secondary text-xs py-2 px-3.5"
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              onClick={() => performWebHardRefresh(versionInfo.latestVersion)}
+              className="btn-primary text-xs py-2 px-4"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Update Now (Refresh)</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
