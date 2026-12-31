@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Eye, Printer } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest } from '@/lib/api';
-import { formatCurrency, formatDateTime } from '@/lib/format';
+import { formatCurrency, formatDateTime, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { FilterBar } from '@/components/FilterBar';
@@ -25,8 +25,8 @@ export default function TransactionsPage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [status, setStatus] = useState('All');
   const [page, setPage] = useState(1);
 

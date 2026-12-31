@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Camera, Plus, Pencil, Trash2, Users, Eye, CheckSquare, Mic, Upload, Download, Repeat } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
+import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime, getCurrentMonthDateRange } from '@/lib/format';
 import { fileToCompressedDataUrl, downloadDocumentImage } from '@/lib/imageUtils';
 import { DocumentImageLightbox } from '@/components/DocumentImageLightbox';
 import { AutoScheduleModal } from '@/components/AutoScheduleModal';
@@ -21,6 +21,7 @@ import { Modal } from '@/components/Modal';
 import { VoiceQuickLogModal } from '@/components/VoiceQuickLogModal';
 import { AiDocumentScanModal } from '@/components/AiDocumentScanModal';
 import { FriendMultiSelect, FriendOptionItem } from '@/components/FriendMultiSelect';
+import { CurrencyConverterBox, useGlobalCurrencies } from '@/components/CurrencyConverterBox';
 
 interface CategoryOption {
   id: string;
@@ -93,6 +94,9 @@ interface ExpenseRecord {
   currency: string;
   exchange_rate?: number;
   base_amount_myr?: number;
+  converted_currency?: string;
+  converted_exchange_rate?: number;
+  converted_total_price?: number;
   tax_relief_category?: string;
   notes: string;
   document_image?: string;
@@ -114,6 +118,7 @@ function nowTimeStr() {
 export default function ExpensesPage() {
   const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
+  const { currencies: globalCurrencies } = useGlobalCurrencies();
 
   // 1. 列表数据与服务端分页状态（支持 1M+ 级别数据）
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
@@ -134,8 +139,8 @@ export default function ExpensesPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [page, setPage] = useState(1);
 
   // 3. 弹窗状态（View / Split / Delete / Add-Edit）
@@ -175,6 +180,10 @@ export default function ExpensesPage() {
     extra_charge_type: 'fixed' as 'percent' | 'fixed',
     extra_charge_value: '',
     total_price: '',
+    convert_enabled: false,
+    converted_currency: '',
+    converted_exchange_rate: 0,
+    converted_total_price: 0,
     notes: '',
     document_image: '',
     items_line: [
@@ -316,6 +325,10 @@ export default function ExpensesPage() {
       extra_charge_type: 'fixed',
       extra_charge_value: '',
       total_price: '',
+      convert_enabled: false,
+      converted_currency: '',
+      converted_exchange_rate: 0,
+      converted_total_price: 0,
       notes: '',
       document_image: '',
       items_line: [{ items_name: '', quantity: 1, unit_price: '', original_price: '', tax: '', total_price: '', apply_tax: true, apply_extra_charge: true, owner_friend_id: '', owner_name: '' }],
@@ -341,6 +354,10 @@ export default function ExpensesPage() {
       extra_charge_type: exp.extra_charge_type === 'percent' ? 'percent' : 'fixed',
       extra_charge_value: exp.extra_charge_value ? String(exp.extra_charge_value) : '',
       total_price: String(exp.total_price),
+      convert_enabled: Boolean(exp.converted_currency && Number(exp.converted_total_price || 0) > 0),
+      converted_currency: exp.converted_currency || '',
+      converted_exchange_rate: Number(exp.converted_exchange_rate || 0),
+      converted_total_price: Number(exp.converted_total_price || 0),
       notes: exp.notes || '',
       document_image: exp.document_image || '',
       items_line:
@@ -601,6 +618,9 @@ export default function ExpensesPage() {
         extra_charge_value: Number(form.extra_charge_value || 0),
         extra_charge_amount: computedExtraCharge,
         total_price: computedGrandTotal,
+        converted_currency: form.convert_enabled ? form.converted_currency : '',
+        converted_exchange_rate: form.convert_enabled ? Number(form.converted_exchange_rate || 0) : 0,
+        converted_total_price: form.convert_enabled ? Number(form.converted_total_price || 0) : 0,
         notes: form.notes.trim(),
         document_image: form.document_image || '',
         items_line: validItemsPreview.map((it) => ({
@@ -1198,11 +1218,28 @@ export default function ExpensesPage() {
                   </span>
                 </div>
                 <div className="flex justify-between text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC] pt-1.5 border-t border-[#E5E7EB] dark:border-[#1E293B]">
-                  <span>Bill Total Price</span>
+                  <span>Bill Total Price ({viewExpense.currency})</span>
                   <span className="tabular-nums">
                     {formatCurrency(viewExpense.total_price, viewExpense.currency)}
                   </span>
                 </div>
+                {viewExpense.converted_currency && Number(viewExpense.converted_total_price || 0) > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-dashed border-sky-300/70 dark:border-sky-800/70 text-sky-700 dark:text-sky-300">
+                    <div>
+                      <span className="text-xs font-bold">
+                        Converted Total Price ({viewExpense.converted_currency})
+                      </span>
+                      {Number(viewExpense.converted_exchange_rate || 0) > 0 && (
+                        <span className="block text-[10px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
+                          Exchange Rate: 1 {viewExpense.currency} = {viewExpense.converted_exchange_rate} {viewExpense.converted_currency}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-sm font-bold tabular-nums">
+                      {formatCurrency(viewExpense.converted_total_price || 0, viewExpense.converted_currency)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1538,9 +1575,9 @@ export default function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, currency: e.target.value })}
                 className="ledger-input"
               >
-                {dbCurrencies.map((c) => (
-                  <option key={c.id} value={c.code}>
-                    {c.code}
+                {Array.from(new Set([...dbCurrencies.map((c) => c.code), ...globalCurrencies])).map((code) => (
+                  <option key={code} value={code}>
+                    {code}
                   </option>
                 ))}
               </select>
@@ -1875,6 +1912,24 @@ export default function ExpensesPage() {
             </div>
           </div>
 
+          {/* 全球实时汇率自动换算器（打开 Convert ON 即实时自动计算兑换后 Total Price，无需点击 Apply，保存时同时写入原币种与兑换后金额） */}
+          <CurrencyConverterBox
+            sourceCurrency={form.currency}
+            amount={computedGrandTotal}
+            enabled={form.convert_enabled}
+            targetCurrency={form.converted_currency}
+            defaultTargetCurrency={user?.currency || 'MYR'}
+            onChange={(next) =>
+              setForm((prev) => ({
+                ...prev,
+                convert_enabled: next.enabled,
+                converted_currency: next.targetCurrency,
+                converted_exchange_rate: next.rate,
+                converted_total_price: next.convertedAmount,
+              }))
+            }
+          />
+
           {/* 单据图片上传与预览框 */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2006,6 +2061,10 @@ export default function ExpensesPage() {
             extra_charge_type: 'fixed',
             extra_charge_value: '',
             total_price: String(parsed.total_price || ''),
+            convert_enabled: false,
+            converted_currency: '',
+            converted_exchange_rate: 0,
+            converted_total_price: 0,
             notes: parsed.notes || '',
             document_image: '',
             items_line:

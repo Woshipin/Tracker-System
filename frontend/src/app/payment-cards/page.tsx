@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { CreditCard, Eye, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { RealisticCreditCard } from '@/components/RealisticCreditCard';
@@ -39,8 +39,8 @@ export default function MyPaymentCardsPage() {
   const [brandFilter, setBrandFilter] = useState('All');
   const [autoRenewFilter, setAutoRenewFilter] = useState('All');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
 
   // 3. 弹窗状态（Add / Edit / View / Delete）
   const [formOpen, setFormOpen] = useState(false);

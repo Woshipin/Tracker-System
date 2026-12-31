@@ -80,7 +80,23 @@ async function runGroupsMigration() {
       ADD COLUMN IF NOT EXISTS expense_end_date DATE,
       ADD COLUMN IF NOT EXISTS split_mode VARCHAR(20) NOT NULL DEFAULT 'equal',
       ADD COLUMN IF NOT EXISTS custom_splits JSONB NOT NULL DEFAULT '{}'::jsonb,
-      ADD COLUMN IF NOT EXISTS paid_member_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ADD COLUMN IF NOT EXISTS paid_member_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS linked_expense_id UUID REFERENCES expense_record(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS payment_method VARCHAR(60) NOT NULL DEFAULT 'cash',
+      ADD COLUMN IF NOT EXISTS expense_time VARCHAR(20) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS tax_relief_category VARCHAR(60) NOT NULL DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS original_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(6, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS total_tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS extra_charge_type VARCHAR(16) NOT NULL DEFAULT 'fixed',
+      ADD COLUMN IF NOT EXISTS extra_charge_value NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS extra_charge_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS entry_source VARCHAR(40) NOT NULL DEFAULT 'manual',
+      ADD COLUMN IF NOT EXISTS items_line JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS converted_currency VARCHAR(10) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS converted_exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS converted_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0;
     `);
 
     await client.query(`

@@ -49,7 +49,8 @@ const DEFAULT_PAYMENT_METHODS = [
   'other',
 ];
 
-const DEFAULT_CURRENCIES = [
+// 构建全球所有 ISO 4217 货币作为系统默认货币（热门货币置顶 + 全球其余全部货币）
+const PRIORITY_CURRENCIES = [
   { code: 'MYR', name: 'malaysian ringgit', symbol: 'RM' },
   { code: 'USD', name: 'us dollar', symbol: '$' },
   { code: 'SGD', name: 'singapore dollar', symbol: 'S$' },
@@ -60,7 +61,62 @@ const DEFAULT_CURRENCIES = [
   { code: 'THB', name: 'thai baht', symbol: '฿' },
   { code: 'AUD', name: 'australian dollar', symbol: 'A$' },
   { code: 'IDR', name: 'indonesian rupiah', symbol: 'Rp' },
+  { code: 'HKD', name: 'hong kong dollar', symbol: 'HK$' },
+  { code: 'KRW', name: 'south korean won', symbol: '₩' },
+  { code: 'TWD', name: 'new taiwan dollar', symbol: 'NT$' },
+  { code: 'CAD', name: 'canadian dollar', symbol: 'C$' },
+  { code: 'CHF', name: 'swiss franc', symbol: 'CHF' },
+  { code: 'INR', name: 'indian rupee', symbol: '₹' },
+  { code: 'PHP', name: 'philippine peso', symbol: '₱' },
+  { code: 'VND', name: 'vietnamese dong', symbol: '₫' },
+  { code: 'NZD', name: 'new zealand dollar', symbol: 'NZ$' },
+  { code: 'AED', name: 'uae dirham', symbol: 'د.إ' },
 ];
+
+function buildGlobalDefaultCurrencies() {
+  const byCode = new Map(PRIORITY_CURRENCIES.map((c) => [c.code, c]));
+  let isoCodes = [];
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      isoCodes = Intl.supportedValuesOf('currency');
+    }
+  } catch {
+    isoCodes = [];
+  }
+  const displayNames =
+    typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+      ? new Intl.DisplayNames(['en'], { type: 'currency' })
+      : null;
+
+  for (const rawCode of isoCodes) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    // 跳过非流通/贵金属/测试代码（X开头如 XAU、XDR、XXX 等）
+    if (!/^[A-Z]{3}$/.test(code) || code.startsWith('X') || byCode.has(code)) continue;
+    let name = code.toLowerCase();
+    try {
+      const resolved = displayNames ? displayNames.of(code) : '';
+      if (resolved) name = String(resolved).trim().toLowerCase().slice(0, 78);
+    } catch {
+      // ignore
+    }
+    let symbol = code;
+    try {
+      const parts = new Intl.NumberFormat('en', {
+        style: 'currency',
+        currency: code,
+        currencyDisplay: 'narrowSymbol',
+      }).formatToParts(0);
+      const symPart = parts.find((p) => p.type === 'currency')?.value;
+      if (symPart) symbol = String(symPart).trim().slice(0, 12);
+    } catch {
+      symbol = code;
+    }
+    byCode.set(code, { code, name, symbol });
+  }
+  return Array.from(byCode.values());
+}
+
+const DEFAULT_CURRENCIES = buildGlobalDefaultCurrencies();
 
 // 为指定用户初始化全套系统默认字典数据（幂等）
 async function seedDefaultMasterDataForUser(userId, dbClient = pool) {
@@ -95,12 +151,19 @@ async function seedDefaultMasterDataForUser(userId, dbClient = pool) {
     );
   }
 
-  for (const cur of DEFAULT_CURRENCIES) {
+  // 单条 UNNEST 批量幂等写入全球系统默认货币（极速、不阻塞新用户注册）
+  if (DEFAULT_CURRENCIES.length > 0) {
+    const codes = DEFAULT_CURRENCIES.map((c) => c.code);
+    const names = DEFAULT_CURRENCIES.map((c) => c.name);
+    const symbols = DEFAULT_CURRENCIES.map((c) => c.symbol);
     await dbClient.query(
       `INSERT INTO currencies (user_id, code, name, symbol, is_system_default)
-       SELECT $1::uuid, $2::varchar, $3::varchar, $4::varchar, TRUE
-       WHERE NOT EXISTS (SELECT 1 FROM currencies WHERE user_id = $1::uuid AND UPPER(code) = UPPER($2::varchar))`,
-      [userId, cur.code, cur.name, cur.symbol]
+       SELECT $1::uuid, u.code, u.name, u.symbol, TRUE
+       FROM UNNEST($2::varchar[], $3::varchar[], $4::varchar[]) AS u(code, name, symbol)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM currencies c WHERE c.user_id = $1::uuid AND UPPER(c.code) = UPPER(u.code)
+       )`,
+      [userId, codes, names, symbols]
     );
   }
 

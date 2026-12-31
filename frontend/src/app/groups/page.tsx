@@ -23,15 +23,24 @@ import {
   Wallet,
   Eye,
   Coins,
+  Camera,
+  Mic,
+  Upload,
+  Download,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatDate, formatLabel } from '@/lib/format';
+import { fileToCompressedDataUrl, downloadDocumentImage } from '@/lib/imageUtils';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
 import { Modal } from '@/components/Modal';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
+import { AiDocumentScanModal } from '@/components/AiDocumentScanModal';
+import { VoiceQuickLogModal } from '@/components/VoiceQuickLogModal';
+import { DocumentImageLightbox } from '@/components/DocumentImageLightbox';
+import { CurrencyConverterBox, useGlobalCurrencies } from '@/components/CurrencyConverterBox';
 
 const DEFAULT_CURRENCIES = ['MYR', 'SGD', 'USD', 'JPY', 'THB', 'EUR', 'GBP', 'CNY', 'AUD', 'IDR', 'KRW', 'HKD', 'TWD'];
 const TRIP_EXPENSE_CATEGORIES = ['travel', 'hotel', 'dining', 'transport', 'tickets', 'shopping', 'activities', 'other'];
@@ -59,8 +68,9 @@ function calcTripDays(start?: string | null, end?: string | null): number | null
 }
 
 export default function GroupTripsPage() {
-  const { user, canAccessPage, refreshNotificationCount } = useAuth();
+  const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
+  const { currencies: globalCurrencies } = useGlobalCurrencies();
 
   const today = new Date().toISOString().slice(0, 10);
   const personalCurrency = String(user?.currency || 'MYR').toUpperCase();
@@ -75,6 +85,12 @@ export default function GroupTripsPage() {
   const [friends, setFriends] = useState<FriendItem[]>([]);
   const [fxRates, setFxRates] = useState<Record<string, number>>({ MYR: 1 });
   const [currencies, setCurrencies] = useState<string[]>(DEFAULT_CURRENCIES);
+  const [dbCategories, setDbCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [dbPaymentMethods, setDbPaymentMethods] = useState<Array<{ id: string; name: string }>>([]);
+  const [dbLhdnTags, setDbLhdnTags] = useState<Array<{ id: string; tag_key: string; label: string; annual_cap_myr: number }>>([]);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string; fileName: string } | null>(null);
 
   const [selectedId, setSelectedId] = useState<string>('');
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
@@ -118,14 +134,37 @@ export default function GroupTripsPage() {
   const [expForm, setExpForm] = useState({
     title: '',
     category: 'travel',
+    payment_method: 'cash',
     amount: '',
     currency: 'MYR',
     expense_date: today,
     expense_end_date: '',
+    expense_time: '',
+    tax_relief_category: 'none',
+    tax_rate: '',
+    total_tax: '0',
+    extra_charge_type: 'fixed' as 'fixed' | 'percent',
+    extra_charge_value: '',
+    document_image: '',
+    entry_source: 'trip_group',
+    items_line: [] as Array<{
+      items_name: string;
+      quantity: number | string;
+      unit_price: number | string;
+      original_price: number | string;
+      tax: number | string;
+      total_price: number | string;
+      apply_tax?: boolean;
+      apply_extra_charge?: boolean;
+    }>,
     paid_by_member_id: '',
     split_mode: 'equal' as 'equal' | 'custom',
     split_member_ids: [] as string[],
     custom_splits: {} as Record<string, string>,
+    convert_enabled: false,
+    converted_currency: '',
+    converted_exchange_rate: 0,
+    converted_total_price: 0,
     notes: '',
   });
 
@@ -160,7 +199,7 @@ export default function GroupTripsPage() {
     [canAccessPage, showError, showSuccess]
   );
 
-  // 加载 Friend Records 与实时汇率（用于选好友与实时外币换算预览）
+  // 加载 Friend Records、实时汇率与 Expense 完整字典（Category / Payment Method / LHDN Tag）
   useEffect(() => {
     if (!canAccessPage('groups')) return;
     loadGroups(false);
@@ -178,19 +217,20 @@ export default function GroupTripsPage() {
         }
       })
       .catch(() => {});
+    apiRequest<{
+      categories?: Array<{ id: string; name: string }>;
+      payment_methods?: Array<{ id: string; name: string }>;
+      lhdn_tax_tags?: Array<{ id: string; tag_key: string; label: string; annual_cap_myr: number }>;
+    }>('/master/expense-options')
+      .then((res) => {
+        if (res.categories?.length) setDbCategories(res.categories);
+        if (res.payment_methods?.length) setDbPaymentMethods(res.payment_methods);
+        if (res.lhdn_tax_tags?.length) setDbLhdnTags(res.lhdn_tax_tags);
+      })
+      .catch(() => {});
   }, [canAccessPage, loadGroups]);
 
   const activeGroup = groups.find((g) => g.id === selectedId) || groups[0] || null;
-
-  // 计算外币实时折算 MYR 预览（让用户清楚看到选 Currency 的实际作用）
-  const liveMyrPreview = useMemo(() => {
-    const amt = Number(expForm.amount || 0);
-    if (!Number.isFinite(amt) || amt <= 0) return null;
-    if (expForm.currency === 'MYR') return { myr: amt, rate: 1 };
-    const rateFromMyr = Number(fxRates[expForm.currency] || 0);
-    if (rateFromMyr <= 0) return null;
-    return { myr: Number((amt / rateFromMyr).toFixed(2)), rate: Number((1 / rateFromMyr).toFixed(4)) };
-  }, [expForm.amount, expForm.currency, fxRates]);
 
   // 将底层 MYR 金额按实时汇率转换为任意目标币种
   const convertFromMyr = useCallback(
@@ -389,15 +429,28 @@ export default function GroupTripsPage() {
     setExpForm({
       title: '',
       category: 'travel',
+      payment_method: dbPaymentMethods[0]?.name || 'cash',
       amount: '',
       currency: group.currency || 'MYR',
       expense_date: group.trip_start_date || today,
       expense_end_date: '',
+      expense_time: '',
+      tax_relief_category: 'none',
+      tax_rate: '',
+      total_tax: '0',
+      extra_charge_type: 'fixed',
+      extra_charge_value: '',
+      document_image: '',
+      entry_source: 'trip_group',
+      items_line: [],
       paid_by_member_id: firstId,
-      // 默认只勾选付款人本人（避免朋友聚餐/个人消费误全选），可通过上方按钮一键全选或自定义各自金额
       split_mode: 'equal',
       split_member_ids: firstId ? [firstId] : [],
       custom_splits: {},
+      convert_enabled: false,
+      converted_currency: '',
+      converted_exchange_rate: 0,
+      converted_total_price: 0,
       notes: '',
     });
     setExpModalOpen(true);
@@ -416,17 +469,152 @@ export default function GroupTripsPage() {
     setExpForm({
       title: ex.title || '',
       category: ex.category || 'travel',
-      amount: String(ex.amount ?? ''),
+      payment_method: ex.payment_method || dbPaymentMethods[0]?.name || 'cash',
+      amount: String(ex.original_total_price > 0 ? ex.original_total_price : ex.amount ?? ''),
       currency: ex.currency || group.currency || 'MYR',
       expense_date: ex.expense_date || group.trip_start_date || today,
       expense_end_date: ex.expense_end_date || '',
+      expense_time: ex.expense_time || '',
+      tax_relief_category: ex.tax_relief_category || 'none',
+      tax_rate: ex.tax_rate ? String(ex.tax_rate) : '',
+      total_tax: String(ex.total_tax || 0),
+      extra_charge_type: ex.extra_charge_type === 'percent' ? 'percent' : 'fixed',
+      extra_charge_value: ex.extra_charge_value ? String(ex.extra_charge_value) : '',
+      document_image: ex.document_image || '',
+      entry_source: ex.entry_source || 'trip_group',
+      items_line: Array.isArray(ex.items_line)
+        ? ex.items_line.map((it: any) => ({
+            items_name: it.items_name || it.item_name || '',
+            quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+            unit_price: it.unit_price ?? it.original_price ?? '',
+            original_price: it.original_price ?? it.unit_price ?? '',
+            tax: it.tax ?? 0,
+            total_price: it.total_price ?? 0,
+            apply_tax: it.apply_tax !== undefined ? Boolean(it.apply_tax) : true,
+            apply_extra_charge: it.apply_extra_charge !== undefined ? Boolean(it.apply_extra_charge) : true,
+          }))
+        : [],
       paid_by_member_id: ex.paid_by_member_id || group.members?.[0]?.id || '',
       split_mode: ex.split_mode === 'custom' ? 'custom' : 'equal',
       split_member_ids: Array.isArray(ex.split_member_ids) ? [...ex.split_member_ids] : [],
       custom_splits: customStrMap,
+      convert_enabled: Boolean(ex.converted_currency && Number(ex.converted_total_price || 0) > 0),
+      converted_currency: ex.converted_currency || '',
+      converted_exchange_rate: Number(ex.converted_exchange_rate || 0),
+      converted_total_price: Number(ex.converted_total_price || 0),
       notes: ex.notes || '',
     });
     setExpModalOpen(true);
+  };
+
+  // 计算 Trip Expense 的明细行、税费、Extra Charge 与最终总额（与 Expense Tracker 100% 一致）
+  const tripValidLines = expForm.items_line.filter((it) => it.items_name.trim().length > 0);
+  const tripComputedSubtotal =
+    tripValidLines.length > 0
+      ? Number(
+          tripValidLines
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Math.max(0, Number(it.original_price || 0)), 0)
+            .toFixed(2)
+        )
+      : Math.max(0, Number(expForm.amount || 0));
+  const tripTaxableSub =
+    tripValidLines.length > 0
+      ? Number(
+          tripValidLines
+            .filter((it) => it.apply_tax !== false)
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Math.max(0, Number(it.original_price || 0)), 0)
+            .toFixed(2)
+        )
+      : tripComputedSubtotal;
+  const tripExtraSub =
+    tripValidLines.length > 0
+      ? Number(
+          tripValidLines
+            .filter((it) => it.apply_extra_charge !== false)
+            .reduce((s, it) => s + Math.max(1, Number(it.quantity || 1)) * Math.max(0, Number(it.original_price || 0)), 0)
+            .toFixed(2)
+        )
+      : tripComputedSubtotal;
+  const tripHasAnyExtra = tripValidLines.length === 0 || tripValidLines.some((it) => it.apply_extra_charge !== false);
+  const tripComputedExtra = !tripHasAnyExtra
+    ? 0
+    : expForm.extra_charge_type === 'percent'
+    ? Number(((tripExtraSub * Math.max(0, Number(expForm.extra_charge_value || 0))) / 100).toFixed(2))
+    : Number(Math.max(0, Number(expForm.extra_charge_value || 0)).toFixed(2));
+  const tripLineTaxSum = Number(
+    tripValidLines
+      .filter((it) => it.apply_tax !== false)
+      .reduce((s, it) => s + Math.max(0, Number(it.tax || 0)), 0)
+      .toFixed(2)
+  );
+  const tripComputedTax =
+    tripValidLines.length > 0
+      ? tripLineTaxSum > 0
+        ? tripLineTaxSum
+        : expForm.tax_rate !== ''
+        ? Number(((tripTaxableSub * Math.max(0, Number(expForm.tax_rate || 0))) / 100).toFixed(2))
+        : 0
+      : expForm.tax_rate !== ''
+      ? Number(((tripComputedSubtotal * Math.max(0, Number(expForm.tax_rate || 0))) / 100).toFixed(2))
+      : Math.max(0, Number(expForm.total_tax || 0));
+  const tripComputedGrandTotal = Number((tripComputedSubtotal + tripComputedExtra + tripComputedTax).toFixed(2));
+
+  const updateTripLineItem = (idx: number, field: string, val: string) => {
+    setExpForm((prev) => {
+      const next = [...prev.items_line];
+      const item = { ...next[idx], [field]: val };
+      if (field === 'unit_price') item.original_price = val;
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const unit = Math.max(0, Number(item.original_price || 0));
+      const applyTax = item.apply_tax !== false;
+      const taxRateNum = Math.max(0, Number(prev.tax_rate || 0));
+      const lineTax = !applyTax
+        ? 0
+        : field === 'tax'
+        ? Math.max(0, Number(val || 0))
+        : taxRateNum > 0
+        ? Number(((qty * unit * taxRateNum) / 100).toFixed(2))
+        : Math.max(0, Number(item.tax || 0));
+      item.tax = lineTax;
+      item.total_price = Number((qty * unit + lineTax).toFixed(2));
+      next[idx] = item;
+      return { ...prev, items_line: next };
+    });
+  };
+
+  const toggleTripLineFlag = (idx: number, flag: 'apply_tax' | 'apply_extra_charge') => {
+    setExpForm((prev) => {
+      const next = [...prev.items_line];
+      const item = { ...next[idx] };
+      const nextVal = !(item[flag] !== false);
+      item[flag] = nextVal;
+      if (flag === 'apply_tax') {
+        const qty = Math.max(1, Number(item.quantity || 1));
+        const unit = Math.max(0, Number(item.original_price || 0));
+        const rateNum = Math.max(0, Number(prev.tax_rate || 0));
+        const tax = !nextVal ? 0 : rateNum > 0 ? Number(((qty * unit * rateNum) / 100).toFixed(2)) : 0;
+        item.tax = tax;
+        item.total_price = Number((qty * unit + tax).toFixed(2));
+      }
+      next[idx] = item;
+      return { ...prev, items_line: next };
+    });
+  };
+
+  const handleTripTaxRateChange = (rateStr: string) => {
+    const rateNum = Math.max(0, Number(rateStr || 0));
+    setExpForm((prev) => ({
+      ...prev,
+      tax_rate: rateStr,
+      items_line: prev.items_line.map((it) => {
+        const qty = Math.max(1, Number(it.quantity || 1));
+        const unit = Math.max(0, Number(it.original_price || 0));
+        const sub = qty * unit;
+        if (it.apply_tax === false) return { ...it, tax: 0, total_price: Number(sub.toFixed(2)) };
+        const tax = rateStr === '' ? 0 : Number(((sub * rateNum) / 100).toFixed(2));
+        return { ...it, tax, total_price: Number((sub + tax).toFixed(2)) };
+      }),
+    }));
   };
 
   const handleAddExpense = async (e: React.FormEvent) => {
@@ -434,16 +622,15 @@ export default function GroupTripsPage() {
     if (!activeGroup || savingExp) return;
     const errs: Record<string, string> = {};
     if (!expForm.title.trim()) errs.title = 'Please enter a title for this trip expense.';
-    if (!expForm.amount || Number(expForm.amount) <= 0) errs.amount = 'Please enter an amount greater than 0.';
+    if (tripComputedGrandTotal <= 0) errs.amount = 'Please enter an amount greater than 0 (or add line items).';
     if (!expForm.paid_by_member_id) errs.paid_by_member_id = 'Please select who paid for this expense.';
     if (expForm.split_member_ids.length === 0) errs.split_member_ids = 'Please select at least one member to split this expense.';
     if (expForm.expense_end_date && expForm.expense_date && expForm.expense_end_date < expForm.expense_date) {
       errs.expense_end_date = 'The end date (To) cannot be earlier than the start date (From).';
     }
 
-    // 自定义分摊模式强校验：分配总和既不能超过总数，也不能少于总数
     const customSplitsNum: Record<string, number> = {};
-    if (expForm.split_mode === 'custom' && Number(expForm.amount) > 0 && expForm.split_member_ids.length > 0) {
+    if (expForm.split_mode === 'custom' && tripComputedGrandTotal > 0 && expForm.split_member_ids.length > 0) {
       let customSum = 0;
       for (const mid of expForm.split_member_ids) {
         const val = Math.max(0, Number(expForm.custom_splits[mid] || 0));
@@ -451,7 +638,7 @@ export default function GroupTripsPage() {
         customSum += val;
       }
       customSum = Number(customSum.toFixed(2));
-      const targetAmt = Number(Number(expForm.amount).toFixed(2));
+      const targetAmt = Number(tripComputedGrandTotal.toFixed(2));
       const diff = Number((customSum - targetAmt).toFixed(2));
       if (diff > 0.01) {
         errs.split_member_ids = `Your custom split total (${formatCurrency(customSum, expForm.currency)}) exceeds the expense total (${formatCurrency(targetAmt, expForm.currency)}) by ${formatCurrency(diff, expForm.currency)}. Please reduce the split amounts so they match exactly.`;
@@ -479,23 +666,48 @@ export default function GroupTripsPage() {
           body: {
             title: expForm.title.trim(),
             category: expForm.category,
-            amount: Number(expForm.amount),
+            payment_method: expForm.payment_method || 'cash',
+            amount: tripComputedGrandTotal,
+            original_total_price: tripComputedSubtotal,
+            tax_rate: Number(expForm.tax_rate || 0),
+            total_tax: tripComputedTax,
+            extra_charge_type: expForm.extra_charge_type,
+            extra_charge_value: Number(expForm.extra_charge_value || 0),
+            extra_charge_amount: tripComputedExtra,
             currency: expForm.currency,
             expense_date: expForm.expense_date,
             expense_end_date: expForm.expense_end_date || null,
+            expense_time: expForm.expense_time || '',
+            tax_relief_category: expForm.tax_relief_category || 'none',
+            document_image: expForm.document_image || '',
+            entry_source: expForm.entry_source || 'trip_group',
+            items_line: tripValidLines.map((it) => ({
+              items_name: it.items_name.trim().toLowerCase(),
+              quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+              unit_price: Number(it.original_price || 0),
+              original_price: Number(it.original_price || 0),
+              tax: it.apply_tax === false ? 0 : Number(it.tax || 0),
+              total_price: Number(it.total_price || 0),
+              apply_tax: it.apply_tax !== false,
+              apply_extra_charge: it.apply_extra_charge !== false,
+            })),
             paid_by_member_id: expForm.paid_by_member_id,
             split_mode: expForm.split_mode,
             custom_splits: customSplitsNum,
             split_member_ids: expForm.split_member_ids,
+            converted_currency: expForm.convert_enabled ? expForm.converted_currency : '',
+            converted_exchange_rate: expForm.convert_enabled ? Number(expForm.converted_exchange_rate || 0) : 0,
+            converted_total_price: expForm.convert_enabled ? Number(expForm.converted_total_price || 0) : 0,
             notes: expForm.notes.trim(),
           },
         }),
         260
       );
-      showSuccess(editingExpenseId ? 'Trip Expense Updated' : 'Shared Expense Logged', res.message);
+      showSuccess(editingExpenseId ? 'Trip Expense Updated' : 'Shared Expense Logged', `${res.message} (Synced to Expense Tracker)`);
       setExpModalOpen(false);
       setEditingExpenseId(null);
       await loadGroups(false);
+      await refreshNotificationCount();
     } catch (err: any) {
       showError(editingExpenseId ? 'Update Expense Failed' : 'Add Expense Failed', err.message);
     } finally {
@@ -832,6 +1044,28 @@ export default function GroupTripsPage() {
                           >
                             <Share2 className="w-3.5 h-3.5" />
                             <span>WhatsApp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(g.id);
+                              setScanModalOpen(true);
+                            }}
+                            className="btn-secondary py-2 px-3 text-xs"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>AI Document Scan</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(g.id);
+                              setVoiceModalOpen(true);
+                            }}
+                            className="btn-secondary py-2 px-3 text-xs"
+                          >
+                            <Mic className="w-3.5 h-3.5" />
+                            <span>Voice / WhatsApp Log</span>
                           </button>
                           <button
                             type="button"
@@ -1209,7 +1443,7 @@ export default function GroupTripsPage() {
                 onChange={(e) => setGroupForm({ ...groupForm, currency: e.target.value })}
                 className="ledger-input text-xs"
               >
-                {currencies.map((c) => (
+                {Array.from(new Set([...currencies, ...globalCurrencies])).map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -1350,7 +1584,7 @@ export default function GroupTripsPage() {
         </form>
       </Modal>
 
-      {/* 新增 / 编辑群组共享支出弹窗（From~To、实时外币换算说明、Equal/Custom 严格等额校验分摊） */}
+      {/* 新增 / 编辑群组共享支出弹窗（融合 Expense 完整字段：Items Line、Extra Charge、Tax %、Document Image、Payment Method、LHDN Tag + Trip 分摊） */}
       <Modal
         open={expModalOpen}
         onClose={() => {
@@ -1358,7 +1592,7 @@ export default function GroupTripsPage() {
           setEditingExpenseId(null);
         }}
         title={editingExpenseId ? 'Edit Shared Trip Expense' : 'Add Shared Trip Expense'}
-        maxWidthClass="max-w-2xl"
+        maxWidthClass="max-w-3xl"
       >
         <form onSubmit={handleAddExpense} noValidate className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1392,30 +1626,15 @@ export default function GroupTripsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Amount Paid *</label>
-              <input
-                type="number"
-                step="0.01"
-                value={expForm.amount}
-                onChange={(e) => {
-                  setExpForm({ ...expForm, amount: e.target.value });
-                  setExpErrors((p) => ({ ...p, amount: '' }));
-                }}
-                placeholder="e.g. 15000"
-                className={`ledger-input text-xs ${expErrors.amount ? 'ledger-input-error' : ''}`}
-              />
-              {expErrors.amount && <span className="field-error-text">{expErrors.amount}</span>}
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Paid Currency</label>
+              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Currency (Live FX)</label>
               <select
                 value={expForm.currency}
                 onChange={(e) => setExpForm({ ...expForm, currency: e.target.value })}
                 className="ledger-input text-xs"
               >
-                {currencies.map((c) => (
+                {Array.from(new Set([...currencies, ...globalCurrencies])).map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -1446,14 +1665,6 @@ export default function GroupTripsPage() {
               {expErrors.expense_end_date && <span className="field-error-text">{expErrors.expense_end_date}</span>}
             </div>
           </div>
-
-          {/* 实时外币折算说明（当选择了外币时自动显示折算成 MYR 的金额） */}
-          {liveMyrPreview && expForm.currency !== 'MYR' && (
-            <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 px-3.5 py-2 text-xs text-indigo-800 dark:text-indigo-200">
-              Live FX Auto-Conversion: <strong>{expForm.currency} {Number(expForm.amount).toLocaleString()}</strong> ≈{' '}
-              <strong>MYR {liveMyrPreview.myr.toLocaleString('en-MY', { minimumFractionDigits: 2 })}</strong> (1 {expForm.currency} ≈ RM {liveMyrPreview.rate}) — automatically converted for fair trip settlement.
-            </div>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -1608,14 +1819,340 @@ export default function GroupTripsPage() {
             );
           })()}
 
+          {/* Expense 完整字段补充：Payment Method、Time、LHDN Tag、Items Line、Extra Charge、Tax (%) 与 Document Image */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Payment Method</label>
+              <select
+                value={expForm.payment_method}
+                onChange={(e) => setExpForm({ ...expForm, payment_method: e.target.value })}
+                className="ledger-input text-xs"
+              >
+                {(dbPaymentMethods.length > 0
+                  ? dbPaymentMethods
+                  : [
+                      { id: 'cash', name: 'cash' },
+                      { id: 'card', name: 'card' },
+                      { id: 'duitnow', name: 'duitnow' },
+                      { id: 'bank_transfer', name: 'bank_transfer' },
+                      { id: 'e_wallet', name: 'e_wallet' },
+                    ]
+                ).map((pm) => (
+                  <option key={pm.id} value={pm.name}>
+                    {formatLabel(pm.name)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Time (Optional)</label>
+              <input
+                type="time"
+                step="1"
+                value={expForm.expense_time}
+                onChange={(e) => setExpForm({ ...expForm, expense_time: e.target.value })}
+                className="ledger-input text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">LHDN Tax Relief Tag</label>
+              <select
+                value={expForm.tax_relief_category}
+                onChange={(e) => setExpForm({ ...expForm, tax_relief_category: e.target.value })}
+                className="ledger-input text-xs"
+              >
+                {dbLhdnTags.length > 0 ? (
+                  dbLhdnTags.map((tag) => (
+                    <option key={tag.id} value={tag.tag_key}>
+                      {tag.annual_cap_myr > 0 ? `${tag.label} (Cap RM ${Number(tag.annual_cap_myr).toLocaleString()})` : tag.label}
+                    </option>
+                  ))
+                ) : (
+                  <option value="none">None (Non-Deductible)</option>
+                )}
+              </select>
+            </div>
+          </div>
+
+          {/* Items Line 明细（可选；与 Expense Tracker 同步，支持单行 Tax / Extra Charge 开关） */}
+          <div className="space-y-2 p-3 rounded-xl bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                Items Line (Optional — Synced With Expense Tracker)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setExpForm((p) => ({
+                    ...p,
+                    items_line: [
+                      ...p.items_line,
+                      { items_name: '', quantity: 1, unit_price: '', original_price: '', tax: 0, total_price: 0, apply_tax: true, apply_extra_charge: true },
+                    ],
+                  }))
+                }
+                className="btn-secondary py-1 px-2.5 text-[11px]"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add Line Item</span>
+              </button>
+            </div>
+            {expForm.items_line.length > 0 && (
+              <div className="space-y-2">
+                {expForm.items_line.map((it, idx) => (
+                  <div key={idx} className="bg-white dark:bg-[#0F172A] p-2.5 rounded-lg border border-indigo-100 dark:border-indigo-900/60 space-y-2">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="flex-1 min-w-[140px]">
+                        <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Item Name</label>
+                        <input
+                          type="text"
+                          value={it.items_name}
+                          onChange={(e) => updateTripLineItem(idx, 'items_name', e.target.value)}
+                          placeholder="e.g. Ramen"
+                          className="ledger-input py-1 text-xs"
+                        />
+                      </div>
+                      <div className="w-20 min-w-[72px]">
+                        <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Qty</label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={it.quantity}
+                          onChange={(e) => updateTripLineItem(idx, 'quantity', e.target.value)}
+                          className="ledger-input py-1 text-xs tabular-nums text-center"
+                        />
+                      </div>
+                      <div className="w-24">
+                        <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Unit Price</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={it.unit_price}
+                          onChange={(e) => updateTripLineItem(idx, 'unit_price', e.target.value)}
+                          className="ledger-input py-1 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="w-20">
+                        <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Tax</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          disabled={it.apply_tax === false}
+                          value={it.apply_tax === false ? '0' : it.tax}
+                          onChange={(e) => updateTripLineItem(idx, 'tax', e.target.value)}
+                          className="ledger-input py-1 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="w-24">
+                        <label className="block text-[10px] font-semibold text-[#64748B] mb-0.5">Total</label>
+                        <div className="ledger-input py-1 text-xs font-bold tabular-nums bg-slate-50 dark:bg-[#0B1220]">
+                          {Number(it.total_price || 0).toFixed(2)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpForm((p) => ({ ...p, items_line: p.items_line.filter((_, i) => i !== idx) }))
+                        }
+                        className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1 border-t border-dashed border-indigo-100 dark:border-indigo-900/40">
+                      <button
+                        type="button"
+                        onClick={() => toggleTripLineFlag(idx, 'apply_tax')}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          it.apply_tax !== false
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        Tax {it.apply_tax !== false ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleTripLineFlag(idx, 'apply_extra_charge')}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          it.apply_extra_charge !== false
+                            ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        Extra Charge {it.apply_extra_charge !== false ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 统一金额汇总：Subtotal + Extra Charge (% 或固定金额) + Tax (%) + Total（已移除重复的 Amount Paid 输入框） */}
+          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1220] border border-[#E2E8F0] dark:border-[#1E293B] space-y-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  Subtotal ({expForm.currency}) {tripValidLines.length === 0 ? '*' : '(From Items)'}
+                </label>
+                {tripValidLines.length === 0 ? (
+                  <>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={expForm.amount}
+                      onChange={(e) => {
+                        setExpForm({ ...expForm, amount: e.target.value });
+                        setExpErrors((p) => ({ ...p, amount: '' }));
+                      }}
+                      className={`ledger-input py-1.5 text-xs tabular-nums ${expErrors.amount ? 'ledger-input-error' : ''}`}
+                    />
+                    {expErrors.amount && <span className="field-error-text">{expErrors.amount}</span>}
+                  </>
+                ) : (
+                  <input
+                    type="text"
+                    readOnly
+                    value={formatCurrency(tripComputedSubtotal, expForm.currency)}
+                    className="ledger-input py-1.5 text-xs font-semibold tabular-nums bg-white/70 dark:bg-[#0F172A]"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  Extra Charge <span className="font-normal text-[#64748B]">(Service / Delivery)</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={expForm.extra_charge_type}
+                    onChange={(e) => setExpForm({ ...expForm, extra_charge_type: e.target.value as 'fixed' | 'percent' })}
+                    className="ledger-input py-1.5 text-xs w-20 shrink-0"
+                  >
+                    <option value="fixed">{expForm.currency}</option>
+                    <option value="percent">%</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0"
+                    value={expForm.extra_charge_value}
+                    onChange={(e) => setExpForm({ ...expForm, extra_charge_value: e.target.value })}
+                    className="ledger-input py-1.5 text-xs tabular-nums flex-1"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Tax (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  placeholder="0"
+                  value={expForm.tax_rate}
+                  onChange={(e) => handleTripTaxRateChange(e.target.value)}
+                  className="ledger-input py-1.5 text-xs tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0] dark:border-[#1E293B]">
+              <div className="flex flex-wrap gap-3 text-[11px] text-[#64748B]">
+                <span>Subtotal: <strong>{formatCurrency(tripComputedSubtotal, expForm.currency)}</strong></span>
+                <span>Extra: <strong>{formatCurrency(tripComputedExtra, expForm.currency)}</strong></span>
+                <span>Tax: <strong>{formatCurrency(tripComputedTax, expForm.currency)}</strong></span>
+              </div>
+              <div className="font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
+                Total: <span className="tabular-nums">{formatCurrency(tripComputedGrandTotal, expForm.currency)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 全球实时汇率自动换算器（打开 Convert ON 即自动计算兑换后 Total Price，无需点击 Apply，原币种与兑换后金额同时存入 DB） */}
+          <CurrencyConverterBox
+            sourceCurrency={expForm.currency}
+            amount={tripComputedGrandTotal}
+            enabled={expForm.convert_enabled}
+            targetCurrency={expForm.converted_currency}
+            defaultTargetCurrency={activeGroup?.currency || personalCurrency}
+            onChange={(next) =>
+              setExpForm((prev) => ({
+                ...prev,
+                convert_enabled: next.enabled,
+                converted_currency: next.targetCurrency,
+                converted_exchange_rate: next.rate,
+                converted_total_price: next.convertedAmount,
+              }))
+            }
+          />
+
+          {/* Document Image 上传与预览 */}
+          <div className="space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-[#334155] dark:text-[#CBD5E1]">Document Image (Optional)</label>
+              <div className="flex items-center gap-1.5">
+                <label className="btn-secondary py-1 px-2.5 text-[11px] cursor-pointer inline-flex items-center gap-1">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{expForm.document_image ? 'Replace' : 'Upload Image'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const f = ev.target.files?.[0];
+                      if (!f) return;
+                      const dataUrl = await fileToCompressedDataUrl(f).catch(() => '');
+                      if (dataUrl) setExpForm((p) => ({ ...p, document_image: dataUrl }));
+                      ev.target.value = '';
+                    }}
+                  />
+                </label>
+                {expForm.document_image && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: expForm.document_image,
+                          title: `Trip Receipt · ${expForm.title || 'Expense'}`,
+                          fileName: `${expForm.title || 'trip-expense'}-${expForm.expense_date}`,
+                        })
+                      }
+                      className="btn-secondary py-1 px-2 text-[11px]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExpForm((p) => ({ ...p, document_image: '' }))}
+                      className="btn-secondary py-1 px-2 text-[11px] text-[#DC2626]"
+                    >
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {expForm.document_image && (
+              <div className="rounded-lg border border-[#E2E8F0] dark:border-[#1E293B] bg-white dark:bg-[#0F172A] p-2">
+                <img src={expForm.document_image} alt="Trip Receipt" className="max-h-40 w-full object-contain rounded" />
+              </div>
+            )}
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">Notes</label>
-            <input
-              type="text"
+            <textarea
+              rows={3}
               value={expForm.notes}
               onChange={(e) => setExpForm({ ...expForm, notes: e.target.value })}
               placeholder="Optional receipt or booking details..."
-              className="ledger-input text-xs"
+              className="ledger-input text-xs leading-relaxed whitespace-pre-wrap"
             />
           </div>
 
@@ -1690,11 +2227,28 @@ export default function GroupTripsPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase font-semibold text-[#64748B]">Original Paid</div>
-                  <div className="font-bold mt-0.5">{formatCurrency(ex.amount, ex.currency)}</div>
+                  <div className="text-[10px] uppercase font-semibold text-[#64748B]">Original Total Price ({ex.currency})</div>
+                  <div className="font-bold mt-0.5 tabular-nums">{formatCurrency(ex.amount, ex.currency)}</div>
                 </div>
+                {ex.converted_currency && Number(ex.converted_total_price || 0) > 0 && (
+                  <div className="col-span-2 rounded-lg bg-sky-500/10 border border-sky-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] uppercase font-semibold text-sky-700 dark:text-sky-300">
+                        Converted Total Price ({ex.converted_currency})
+                      </div>
+                      {Number(ex.converted_exchange_rate || 0) > 0 && (
+                        <div className="text-[10px] text-[#64748B] tabular-nums">
+                          1 {ex.currency} = {ex.converted_exchange_rate} {ex.converted_currency}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-sm font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                      {formatCurrency(ex.converted_total_price, ex.converted_currency)}
+                    </div>
+                  </div>
+                )}
                 <div className="col-span-2">
-                  <div className="text-[10px] uppercase font-semibold text-[#64748B]">Converted Settlement Amount</div>
+                  <div className="text-[10px] uppercase font-semibold text-[#64748B]">Trip Settlement Amount</div>
                   <div className="font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
                     {formatTripMoney(ex.base_amount_myr, g.currency)}
                   </div>
@@ -1919,6 +2473,130 @@ export default function GroupTripsPage() {
         loading={deleting}
         title="Delete Trip Group"
         message={`Delete "${deleteTarget?.group_name}" and all its shared expenses?`}
+      />
+
+      {/* Trip AI Document Scan 弹窗（扫描提交后同步写入 Trip Expense 与 Expense Tracker） */}
+      <AiDocumentScanModal
+        open={scanModalOpen}
+        mode="expense"
+        currency={activeGroup?.currency || 'MYR'}
+        categories={
+          dbCategories.length > 0
+            ? dbCategories
+            : TRIP_EXPENSE_CATEGORIES.map((c) => ({ id: c, name: c }))
+        }
+        paymentMethods={
+          dbPaymentMethods.length > 0
+            ? dbPaymentMethods
+            : [
+                { id: 'cash', name: 'cash' },
+                { id: 'card', name: 'card' },
+                { id: 'duitnow', name: 'duitnow' },
+                { id: 'bank_transfer', name: 'bank_transfer' },
+                { id: 'e_wallet', name: 'e_wallet' },
+              ]
+        }
+        onClose={() => setScanModalOpen(false)}
+        onQuotaUpdated={refreshUser}
+        onSubmitted={async () => {
+          await loadGroups(false);
+          await refreshNotificationCount();
+        }}
+        onSubmitExpenseOverride={async (payload) => {
+          if (!activeGroup) throw new Error('No active trip group selected.');
+          const firstMemberId = activeGroup.members?.[0]?.id;
+          if (!firstMemberId) throw new Error('Please add at least one member to this trip first.');
+          await apiRequest(`/groups/${activeGroup.id}/expenses`, {
+            method: 'POST',
+            body: {
+              title: payload.items_name || 'Scanned Trip Expense',
+              category: payload.category || 'travel',
+              payment_method: payload.payment_method || 'cash',
+              amount: Number(payload.total_price || 0),
+              original_total_price: Number(payload.original_total_price || payload.total_price || 0),
+              tax_rate: Number(payload.tax_rate || 0),
+              total_tax: Number(payload.total_tax || 0),
+              extra_charge_type: payload.extra_charge_type || 'fixed',
+              extra_charge_value: Number(payload.extra_charge_value || 0),
+              extra_charge_amount: Number(payload.extra_charge_amount || 0),
+              currency: payload.currency || activeGroup.currency || 'MYR',
+              expense_date: payload.date || today,
+              expense_time: payload.time || '',
+              tax_relief_category: payload.tax_relief_category || 'none',
+              document_image: payload.document_image || '',
+              entry_source: 'ai_scan',
+              items_line: payload.items_line || [],
+              paid_by_member_id: firstMemberId,
+              split_mode: 'equal',
+              split_member_ids: [firstMemberId],
+              notes: payload.notes || '',
+            },
+          });
+        }}
+      />
+
+      {/* Trip Voice / WhatsApp Log 弹窗（解析后一键填入 Trip Expense 完整表单） */}
+      <VoiceQuickLogModal
+        open={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        entryType="expense"
+        onSaved={async () => {
+          await loadGroups(false);
+          await refreshNotificationCount();
+        }}
+        onFillForm={(parsed) => {
+          if (!activeGroup) return;
+          const firstId = activeGroup.members?.[0]?.id || '';
+          setEditingExpenseId(null);
+          setExpErrors({});
+          setExpForm({
+            title: formatLabel(parsed.items_name || ''),
+            category: parsed.category || 'travel',
+            payment_method: parsed.payment_method || 'cash',
+            amount: String(parsed.original_total_price || parsed.total_price || ''),
+            currency: parsed.currency || activeGroup.currency || 'MYR',
+            expense_date: parsed.date || activeGroup.trip_start_date || today,
+            expense_end_date: '',
+            expense_time: parsed.time || '',
+            tax_relief_category: parsed.tax_relief_category || 'none',
+            tax_rate: '',
+            total_tax: '0',
+            extra_charge_type: 'fixed',
+            extra_charge_value: '',
+            document_image: '',
+            entry_source: 'voice_whatsapp',
+            items_line: Array.isArray(parsed.items_line)
+              ? parsed.items_line.map((it: any) => ({
+                  items_name: formatLabel(it.items_name || ''),
+                  quantity: Math.max(1, Math.round(Number(it.quantity || 1))),
+                  unit_price: it.original_price ?? '',
+                  original_price: it.original_price ?? '',
+                  tax: it.tax ?? 0,
+                  total_price: it.total_price ?? 0,
+                  apply_tax: true,
+                  apply_extra_charge: true,
+                }))
+              : [],
+            paid_by_member_id: firstId,
+            split_mode: 'equal',
+            split_member_ids: firstId ? [firstId] : [],
+            custom_splits: {},
+            convert_enabled: false,
+            converted_currency: '',
+            converted_exchange_rate: 0,
+            converted_total_price: 0,
+            notes: parsed.notes || '',
+          });
+          setExpModalOpen(true);
+        }}
+      />
+
+      <DocumentImageLightbox
+        open={Boolean(lightboxImage)}
+        src={lightboxImage?.src || ''}
+        title={lightboxImage?.title || 'Trip Receipt'}
+        fileName={lightboxImage?.fileName || 'trip-receipt'}
+        onClose={() => setLightboxImage(null)}
       />
     </AppShell>
   );

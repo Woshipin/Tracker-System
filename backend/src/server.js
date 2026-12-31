@@ -17,6 +17,7 @@ const { processDueRenewals } = require('./subscriptions/controller/subscriptions
 const { evaluateBudgetPaceAlerts } = require('./budgets/db/budgets.db');
 const { processDueRecurringRules } = require('./recurring/db/recurring.db');
 const { getLiveRates } = require('./fx/services/fx.service');
+const { seedDefaultRoleAccounts } = require('./scripts/seedDefaultAccounts');
 
 // 1. 引入各业务模块路由
 const authRoutes = require('./auth/route/auth.route');
@@ -190,6 +191,17 @@ if (require.main === module) {
     pruneOldLogs();
     logSystemEvent('info', 'lifecycle', `Backend server started on port ${PORT}`);
     console.log(`Tracker System App Backend running at http://localhost:${PORT}`);
+
+    // 启动/部署时自动幂等同步角色权限、套餐与 5 个默认角色账号（不阻塞端口监听）
+    if (process.env.NODE_ENV !== 'test' && process.env.DISABLE_STARTUP_SEED !== 'true') {
+      seedDefaultRoleAccounts({ syncRolesAndPlans: true })
+        .then((res) => {
+          console.log(`[Startup Seed] Synced ${res.length} default role accounts.`);
+        })
+        .catch((err) => {
+          console.error('[Startup Seed Warning]', err.message);
+        });
+    }
   });
 
   const renewIntervalMs = Number(process.env.AUTO_RENEW_INTERVAL_MS) || 6 * 60 * 60 * 1000;

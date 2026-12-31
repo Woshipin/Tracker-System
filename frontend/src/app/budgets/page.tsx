@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatLabel } from '@/lib/format';
+import { formatCurrency, formatLabel, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -81,10 +81,10 @@ export default function BudgetsPage() {
   const { canAccessPage, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
 
-  // 1. 筛选与字典状态（统一采用 From ~ To 日期区间 + 周期类型筛选）
+  // 1. 筛选与字典状态（统一采用 From ~ To 日期区间，默认当前月份）
   const [periodFilter, setPeriodFilter] = useState<'all' | PeriodType>('all');
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(() => getCurrentMonthDateRange().from);
+  const [toDate, setToDate] = useState<string>(() => getCurrentMonthDateRange().to);
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
@@ -92,6 +92,7 @@ export default function BudgetsPage() {
     total_budget: 0,
     total_spent: 0,
     total_remaining: 0,
+    total_over_budget: 0,
     overall_used_pct: 0,
     alerts_count: 0,
     total_income: 0,
@@ -308,9 +309,10 @@ export default function BudgetsPage() {
             <button
               type="button"
               onClick={() => {
+                const range = getCurrentMonthDateRange();
                 setPeriodFilter('all');
-                setFromDate('');
-                setToDate('');
+                setFromDate(range.from);
+                setToDate(range.to);
               }}
               className="btn-secondary py-2 px-3 text-xs"
             >
@@ -358,23 +360,25 @@ export default function BudgetsPage() {
           </span>
         </div>
 
-        {/* 汇总 KPI 卡片 */}
+        {/* 四大核心汇总 KPI 卡片：Total Income / Spent So Far / Remaining / Over Budget */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Total Planned Limit
+              Total Income
             </div>
-            <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
-              {formatCurrency(summary.total_budget, 'MYR')}
+            <div className="font-display font-bold text-2xl text-[#059669] tabular-nums">
+              {formatCurrency(summary.total_income, 'MYR')}
             </div>
-            <div className="text-xs text-[#64748B]">{budgets.length} Active Limit(s)</div>
+            <div className="text-xs text-[#64748B]">
+              Planned Budget: {formatCurrency(summary.total_budget, 'MYR')} ({budgets.length} Active)
+            </div>
           </div>
 
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
               Spent So Far
             </div>
-            <div className="font-display font-bold text-2xl text-[#0F172A] tabular-nums">
+            <div className="font-display font-bold text-2xl text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
               {formatCurrency(summary.total_spent, 'MYR')}
             </div>
             <div className="text-xs text-[#64748B]">{summary.overall_used_pct}% Of Planned Budget</div>
@@ -382,31 +386,29 @@ export default function BudgetsPage() {
 
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Remaining Allowance
+              Remaining
             </div>
-            <div
-              className={`font-display font-bold text-2xl tabular-nums ${
-                summary.total_remaining < 0 ? 'text-[#DC2626]' : 'text-[#059669]'
-              }`}
-            >
-              {formatCurrency(summary.total_remaining, 'MYR')}
+            <div className="font-display font-bold text-2xl text-[#059669] tabular-nums">
+              {formatCurrency(Math.max(0, summary.total_remaining), 'MYR')}
             </div>
-            <div className="text-xs text-[#64748B]">Calculated In Base MYR</div>
+            <div className="text-xs text-[#64748B]">Left To Spend Within Budget</div>
           </div>
 
           <div className="ledger-card p-4 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Red Alert Budgets
+              Over Budget
             </div>
             <div
               className={`font-display font-bold text-2xl tabular-nums ${
-                summary.alerts_count > 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+                summary.total_over_budget > 0 ? 'text-[#DC2626]' : 'text-[#059669]'
               }`}
             >
-              {summary.alerts_count}
+              {formatCurrency(summary.total_over_budget || 0, 'MYR')}
             </div>
             <div className="text-xs text-[#64748B]">
-              {summary.alerts_count > 0 ? 'At Or Exceeding Limit' : 'All Limits Healthy'}
+              {summary.total_over_budget > 0
+                ? `${summary.alerts_count} Budget(s) Exceeded / Alerting`
+                : 'All Budgets Within Limit'}
             </div>
           </div>
         </div>
@@ -458,7 +460,9 @@ export default function BudgetsPage() {
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-display font-bold text-base text-[#0F172A]">
-                          {b.category === 'all' ? 'All Categories Total' : formatLabel(b.category)}
+                          {b.category === 'all'
+                            ? 'All Categories Total'
+                            : formatLabel(String(b.category || '').replace(/^trip:\s*/i, ''))}
                         </h3>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F1F5F9] dark:bg-[#1E293B] text-[#334155] dark:text-[#CBD5E1]">
                           {periodLabel} · {b.budget_month}

@@ -89,13 +89,15 @@ async function getDashboardData(userId, filters = {}) {
   const limitIdx = recentParams.length + 1;
   const offsetIdx = recentParams.length + 2;
 
-  // 2. 并行执行全部实时统计 SQL
+  // 2. 并行执行全部实时统计 SQL（含预算汇总与旅程汇总，替换 Net Cash Flow / Unpaid Splits 卡片）
   const [
     totalsIncomeRes,
     totalsExpenseRes,
     taggedExpenseSplitsRes,
     pendingSplitsRes,
     overdueSplitsRes,
+    budgetsSummaryRes,
+    tripsSummaryRes,
     categoryRes,
     monthlyExpenseRes,
     monthlyIncomeRes,
@@ -122,6 +124,19 @@ async function getDashboardData(userId, filters = {}) {
     ),
     pool.query(
       "SELECT COUNT(*)::int AS count FROM expense_splits WHERE (owner_user_id = $1 OR friend_user_id = $1) AND LOWER(status) = 'unpaid' AND created_at <= (NOW() - INTERVAL '7 days')",
+      [userId]
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS count, COALESCE(SUM(monthly_limit), 0)::numeric AS total_limit
+       FROM budgets WHERE user_id = $1`,
+      [userId]
+    ),
+    pool.query(
+      `SELECT COUNT(DISTINCT g.id)::int AS trip_count,
+              COALESCE(SUM(CASE WHEN e.base_amount_myr > 0 THEN e.base_amount_myr ELSE COALESCE(e.amount, 0) END), 0)::numeric AS trip_spend
+       FROM trip_groups g
+       LEFT JOIN trip_group_expenses e ON e.group_id = g.id
+       WHERE g.user_id = $1`,
       [userId]
     ),
     pool.query(
@@ -195,6 +210,11 @@ async function getDashboardData(userId, filters = {}) {
 
   const recentTotal = Number(recentCountRes.rows[0]?.total || 0);
 
+  const totalBudgetLimit = Number(Number(budgetsSummaryRes.rows[0]?.total_limit || 0).toFixed(2));
+  const activeBudgetsCount = Number(budgetsSummaryRes.rows[0]?.count || 0);
+  const activeTripsCount = Number(tripsSummaryRes.rows[0]?.trip_count || 0);
+  const totalTripSpend = Number(Number(tripsSummaryRes.rows[0]?.trip_spend || 0).toFixed(2));
+
   return {
     kpis: {
       totalIncome,
@@ -203,6 +223,11 @@ async function getDashboardData(userId, filters = {}) {
       taggedSplitsTotal,
       netCashFlow,
       savingsRate: totalIncome > 0 ? Number(((netCashFlow / totalIncome) * 100).toFixed(1)) : 0,
+      totalBudgetLimit,
+      activeBudgetsCount,
+      budgetUsedPct: totalBudgetLimit > 0 ? Number(((totalExpense / totalBudgetLimit) * 100).toFixed(1)) : 0,
+      activeTripsCount,
+      totalTripSpend,
       pendingSplitsAmount: Number(pendingSplitsRes.rows[0].total || 0),
       pendingSplitsCount: Number(pendingSplitsRes.rows[0].count || 0),
       overdueSplitsCount: Number(overdueSplitsRes.rows[0].count || 0),

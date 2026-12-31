@@ -8,10 +8,9 @@ import Link from 'next/link';
 import {
   TrendingUp,
   TrendingDown,
-  Wallet,
-  Users,
+  Target,
+  Plane,
   ArrowUpRight,
-  Crown,
   ChevronDown,
   ChevronRight,
   Lock,
@@ -22,6 +21,7 @@ import {
   Area,
   BarChart,
   Bar,
+  Legend,
   XAxis,
   YAxis,
   Tooltip,
@@ -56,8 +56,8 @@ export default function DashboardPage() {
   const { showSuccess, showError } = useAlert();
   const { isDark } = useTheme();
   const pieColors = isDark ? DARK_PIE_COLORS : LIGHT_PIE_COLORS;
-  const chartPrimary = isDark ? '#F8FAFC' : '#111827';
-  const chartAccent = isDark ? '#2DD4BF' : '#0F766E';
+  const incomeColor = isDark ? '#34D399' : '#059669';
+  const expenseColor = isDark ? '#FB7185' : '#E11D48';
   const chartGrid = isDark ? '#1E293B' : '#EEF2F6';
   const chartTick = isDark ? '#94A3B8' : '#64748B';
   const tooltipStyle = isDark
@@ -138,11 +138,11 @@ export default function DashboardPage() {
   const kpis = summary?.kpis || {
     totalIncome: 0,
     totalExpense: 0,
-    netCashFlow: 0,
-    savingsRate: 0,
-    pendingSplitsAmount: 0,
-    pendingSplitsCount: 0,
-    overdueSplitsCount: 0,
+    totalBudgetLimit: 0,
+    activeBudgetsCount: 0,
+    budgetUsedPct: 0,
+    activeTripsCount: 0,
+    totalTripSpend: 0,
   };
 
   const trendData = useMemo(() => {
@@ -261,24 +261,7 @@ export default function DashboardPage() {
           </div>
         ) : (
           <>
-            {(user?.role === 'normal_user' || user?.role === 'premium_user') && !aiQuota?.isUnlimited && (
-              <div className="ledger-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-white via-[#F8FAFC] to-[#EEF2F6]">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#111827] to-[#3F3F46] text-white flex items-center justify-center shrink-0">
-                    <Crown className="w-4 h-4" />
-                  </div>
-                  <div className="font-display font-bold text-xs sm:text-sm text-[#0F172A]">
-                    {`Current Plan: ${currentPlanName} — Upgrade For More AI Credits & Modules`}
-                  </div>
-                </div>
-                <Link href="/billing" className="btn-primary text-xs shrink-0 py-2">
-                  <span>Explore Plans</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            )}
-
-            {/* 4. 四大核心 KPI 指标卡 */}
+            {/* 4. 四大核心系统 KPI 指标卡（Total Income / Total Expense / Active Budgets / Group Trips） */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
               <div className="ledger-card ledger-card-hover p-4 space-y-1.5">
                 <div className="flex items-center justify-between">
@@ -287,10 +270,13 @@ export default function DashboardPage() {
                   </span>
                   <TrendingUp className="w-4 h-4 text-[#059669]" />
                 </div>
-                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A]">
+                <div className="font-display font-bold text-xl tabular-nums text-[#059669]">
                   {formatCurrency(kpis.totalIncome, cur)}
                 </div>
-                <div className="text-[11px] text-[#059669] font-medium">Live Database Inflows</div>
+                <Link href="/income" className="inline-flex items-center gap-1 text-[11px] text-[#059669] font-medium">
+                  <span>View Income Records</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
               </div>
 
               <div className="ledger-card ledger-card-hover p-4 space-y-1.5">
@@ -298,101 +284,104 @@ export default function DashboardPage() {
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
                     Total Expense
                   </span>
-                  <TrendingDown className="w-4 h-4 text-[#DC2626]" />
+                  <TrendingDown className="w-4 h-4 text-[#E11D48]" />
                 </div>
-                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A]">
+                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
                   {formatCurrency(kpis.totalExpense, cur)}
                 </div>
-                <div className="text-[11px] text-[#64748B] font-medium">Manual &amp; AI Scanned</div>
+                <Link href="/expenses" className="inline-flex items-center gap-1 text-[11px] text-[#64748B] font-medium">
+                  <span>View Expense Tracker</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
               </div>
 
               <div className="ledger-card ledger-card-hover p-4 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                    Net Cash Flow
+                    Active Budgets
                   </span>
-                  <Wallet className="w-4 h-4 text-[#111827]" />
+                  <Target className="w-4 h-4 text-indigo-500" />
                 </div>
-                <div
-                  className="font-display font-bold text-xl tabular-nums"
-                  style={{ color: kpis.netCashFlow >= 0 ? (isDark ? '#F8FAFC' : '#0F172A') : (isDark ? '#F87171' : '#DC2626') }}
-                >
-                  {formatCurrency(kpis.netCashFlow, cur)}
-                </div>
-                <div className="text-[11px] text-[#475569] font-medium tabular-nums">
-                  Savings Rate: {kpis.savingsRate}%
-                </div>
-              </div>
-
-              <div className="ledger-card ledger-card-hover p-4 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                    Unpaid Splits
-                  </span>
-                  <Users className="w-4 h-4 text-[#334155]" />
-                </div>
-                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A]">
-                  {formatCurrency(kpis.pendingSplitsAmount, cur)}
+                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                  {formatCurrency(kpis.totalBudgetLimit || 0, cur)}
                 </div>
                 <Link
-                  href="/splits"
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#111827]"
+                  href="/budgets"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400"
                 >
                   <span>
-                    {kpis.pendingSplitsCount} Unpaid
-                    {kpis.overdueSplitsCount > 0 ? ` (${kpis.overdueSplitsCount} Overdue 7d+)` : ''}
+                    {kpis.activeBudgetsCount || 0} Budget(s) · {kpis.budgetUsedPct || 0}% Used
                   </span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
+              </div>
+
+              <div className="ledger-card ledger-card-hover p-4 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Group Trips
+                  </span>
+                  <Plane className="w-4 h-4 text-sky-500" />
+                </div>
+                <div className="font-display font-bold text-xl tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                  {formatCurrency(kpis.totalTripSpend || 0, cur)}
+                </div>
+                <Link
+                  href="/groups"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400"
+                >
+                  <span>{kpis.activeTripsCount || 0} Active Trip(s)</span>
                   <ArrowUpRight className="w-3 h-3" />
                 </Link>
               </div>
             </div>
 
-            {/* 5. 收入与支出 6 个月趋势折线面积图 */}
+            {/* 5. 收入与支出 6 个月趋势对比折线面积图 */}
             <div className="ledger-card p-4 sm:p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display font-bold text-sm text-[#0F172A]">
+                  <h2 className="font-display font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
                     Income Vs Expense Trend
                   </h2>
                   <p className="text-[11px] text-[#64748B]">
-                    6-Month Cash Flow Trajectory From PostgreSQL
+                    6-Month Income vs Expense Comparison From PostgreSQL
                   </p>
                 </div>
-                <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-[11px] font-semibold">
+                <div className="inline-flex rounded-lg border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0B1220] p-0.5 text-[11px] font-semibold">
                   <button
                     type="button"
                     onClick={() => setChartMode('combined')}
                     className={`px-2.5 py-1 rounded-md transition ${
-                      chartMode === 'combined' ? 'bg-[#111827] text-white' : 'text-[#64748B]'
+                      chartMode === 'combined' ? 'bg-[#111827] dark:bg-indigo-600 text-white' : 'text-[#64748B]'
                     }`}
                   >
-                    All Cash Flow
+                    Income vs Expense
                   </button>
                   <button
                     type="button"
                     onClick={() => setChartMode('expense')}
                     className={`px-2.5 py-1 rounded-md transition ${
-                      chartMode === 'expense' ? 'bg-[#111827] text-white' : 'text-[#64748B]'
+                      chartMode === 'expense' ? 'bg-[#111827] dark:bg-indigo-600 text-white' : 'text-[#64748B]'
                     }`}
                   >
-                    Expense Focus
+                    Expense Only
                   </button>
                 </div>
               </div>
 
-              <div className="h-[250px] w-full">
+              <div className="h-[260px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={trendData} margin={{ top: 10, right: 12, left: -10, bottom: 0 }}>
                     <defs>
                       <linearGradient id="incomeTrail" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={chartPrimary} stopOpacity={isDark ? 0.34 : 0.26} />
-                        <stop offset="60%" stopColor={chartPrimary} stopOpacity={0.07} />
-                        <stop offset="100%" stopColor={chartPrimary} stopOpacity={0} />
+                        <stop offset="0%" stopColor={incomeColor} stopOpacity={isDark ? 0.35 : 0.26} />
+                        <stop offset="65%" stopColor={incomeColor} stopOpacity={0.06} />
+                        <stop offset="100%" stopColor={incomeColor} stopOpacity={0} />
                       </linearGradient>
                       <linearGradient id="expenseTrail" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={chartAccent} stopOpacity={isDark ? 0.34 : 0.28} />
-                        <stop offset="65%" stopColor={chartAccent} stopOpacity={0.07} />
-                        <stop offset="100%" stopColor={chartAccent} stopOpacity={0} />
+                        <stop offset="0%" stopColor={expenseColor} stopOpacity={isDark ? 0.35 : 0.26} />
+                        <stop offset="65%" stopColor={expenseColor} stopOpacity={0.06} />
+                        <stop offset="100%" stopColor={expenseColor} stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
@@ -402,15 +391,16 @@ export default function DashboardPage() {
                       formatter={(value: any, name: any) => [formatCurrency(Number(value), cur), name]}
                       contentStyle={tooltipStyle}
                     />
+                    <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '6px' }} />
                     {chartMode === 'combined' && (
                       <Area
                         type="monotone"
                         dataKey="income"
                         name="Income"
-                        stroke={chartPrimary}
+                        stroke={incomeColor}
                         strokeWidth={2.5}
                         fill="url(#incomeTrail)"
-                        dot={{ r: 3.5, fill: isDark ? '#0F172A' : '#FFFFFF', stroke: chartPrimary, strokeWidth: 2 }}
+                        dot={{ r: 3.5, fill: isDark ? '#0F172A' : '#FFFFFF', stroke: incomeColor, strokeWidth: 2 }}
                         isAnimationActive={false}
                       />
                     )}
@@ -418,10 +408,10 @@ export default function DashboardPage() {
                       type="monotone"
                       dataKey="expense"
                       name="Expense"
-                      stroke={chartAccent}
-                      strokeWidth={2.25}
+                      stroke={expenseColor}
+                      strokeWidth={2.5}
                       fill="url(#expenseTrail)"
-                      dot={{ r: 3, fill: isDark ? '#0F172A' : '#FFFFFF', stroke: chartAccent, strokeWidth: 2 }}
+                      dot={{ r: 3.5, fill: isDark ? '#0F172A' : '#FFFFFF', stroke: expenseColor, strokeWidth: 2 }}
                       isAnimationActive={false}
                     />
                   </AreaChart>
@@ -429,27 +419,28 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* 6. 月度净现金流柱状图与支出分类环形图 */}
+            {/* 6. 月度收入与支出对比柱状图 + 支出分类环形图 */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
               <div className="ledger-card p-4 sm:p-5 xl:col-span-6 space-y-3">
                 <div>
-                  <h2 className="font-display font-bold text-sm text-[#0F172A]">Monthly Net Cash Flow</h2>
-                  <p className="text-[11px] text-[#64748B]">Monthly Surplus After Expenses</p>
+                  <h2 className="font-display font-bold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
+                    Monthly Income Vs Expense
+                  </h2>
+                  <p className="text-[11px] text-[#64748B]">Side-By-Side Monthly Income &amp; Expense Bar Comparison</p>
                 </div>
-                <div className="h-[220px] w-full">
+                <div className="h-[230px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={trendData} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="netBarGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={chartPrimary} stopOpacity={0.95} />
-                          <stop offset="100%" stopColor={isDark ? '#64748B' : '#64748B'} stopOpacity={0.5} />
-                        </linearGradient>
-                      </defs>
                       <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
                       <XAxis dataKey="label" tick={{ fontSize: 11, fill: chartTick }} axisLine={false} tickLine={false} />
                       <YAxis tickFormatter={formatAxisCompact} tick={{ fontSize: 11, fill: chartTick }} axisLine={false} tickLine={false} />
-                      <Tooltip contentStyle={tooltipStyle} formatter={(value: any) => [formatCurrency(Number(value), cur), 'Net']} />
-                      <Bar dataKey="net" name="Net Cash Flow" fill="url(#netBarGrad)" radius={[8, 8, 2, 2]} maxBarSize={36} isAnimationActive={false} />
+                      <Tooltip
+                        contentStyle={tooltipStyle}
+                        formatter={(value: any, name: any) => [formatCurrency(Number(value), cur), name]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '4px' }} />
+                      <Bar dataKey="income" name="Income" fill={incomeColor} radius={[6, 6, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+                      <Bar dataKey="expense" name="Expense" fill={expenseColor} radius={[6, 6, 0, 0]} maxBarSize={24} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>

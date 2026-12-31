@@ -78,6 +78,9 @@ async function runExpensesMigration() {
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS extra_charge_value NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS extra_charge_amount NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS converted_currency VARCHAR(10) NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS converted_exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE expense_record ADD COLUMN IF NOT EXISTS converted_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
     await client.query(`
       DO $$
       BEGIN

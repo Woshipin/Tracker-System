@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, getStoredToken } from '@/lib/api';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -28,8 +28,8 @@ export default function TaxReportsPage() {
 
   // 1. LHDN 扣税汇总与报表状态（统一采用 From ~ To 日期区间，并自动推导 YA 年份）
   const currentYear = String(new Date().getFullYear());
-  const [startDate, setStartDate] = useState(`${currentYear}-01-01`);
-  const [endDate, setEndDate] = useState(`${currentYear}-12-31`);
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const year = (startDate || endDate || `${currentYear}-01-01`).slice(0, 4);
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);

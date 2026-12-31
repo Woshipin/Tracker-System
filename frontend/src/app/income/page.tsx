@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Camera, Plus, Pencil, Trash2, Eye, Upload, Download, Repeat } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime } from '@/lib/format';
+import { formatCurrency, formatDate, formatDateTime, formatLabel, formatTime, getCurrentMonthDateRange } from '@/lib/format';
 import { fileToCompressedDataUrl, downloadDocumentImage } from '@/lib/imageUtils';
 import { DocumentImageLightbox } from '@/components/DocumentImageLightbox';
 import { AutoScheduleModal } from '@/components/AutoScheduleModal';
@@ -19,6 +19,7 @@ import { FilterBar } from '@/components/FilterBar';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import { Modal } from '@/components/Modal';
 import { AiDocumentScanModal } from '@/components/AiDocumentScanModal';
+import { CurrencyConverterBox, useGlobalCurrencies } from '@/components/CurrencyConverterBox';
 
 interface IncomeCategoryOption {
   id: string;
@@ -41,6 +42,9 @@ interface IncomeRecord {
   currency: string;
   exchange_rate?: number;
   base_amount_myr?: number;
+  converted_currency?: string;
+  converted_exchange_rate?: number;
+  converted_total_price?: number;
   notes: string;
   document_image?: string;
   created_at?: string;
@@ -54,6 +58,7 @@ function nowTimeStr() {
 export default function IncomePage() {
   const { user, canAccessPage, refreshUser, refreshNotificationCount } = useAuth();
   const { showSuccess, showError } = useAlert();
+  const { currencies: globalCurrencies } = useGlobalCurrencies();
 
   // 1. 列表与服务端分页状态
   const [records, setRecords] = useState<IncomeRecord[]>([]);
@@ -68,8 +73,8 @@ export default function IncomePage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [page, setPage] = useState(1);
 
   const [viewRecord, setViewRecord] = useState<IncomeRecord | null>(null);
@@ -87,7 +92,12 @@ export default function IncomePage() {
     reference: '',
     date: new Date().toISOString().slice(0, 10),
     time: nowTimeStr(),
+    currency: 'MYR',
     total_amount: '',
+    convert_enabled: false,
+    converted_currency: '',
+    converted_exchange_rate: 0,
+    converted_total_price: 0,
     notes: '',
     document_image: '',
   });
@@ -166,7 +176,12 @@ export default function IncomePage() {
       reference: '',
       date: new Date().toISOString().slice(0, 10),
       time: nowTimeStr(),
+      currency: user?.currency || 'MYR',
       total_amount: '',
+      convert_enabled: false,
+      converted_currency: '',
+      converted_exchange_rate: 0,
+      converted_total_price: 0,
       notes: '',
       document_image: '',
     });
@@ -182,7 +197,12 @@ export default function IncomePage() {
       reference: r.reference ? r.reference.toUpperCase() : '',
       date: r.date,
       time: r.time || nowTimeStr(),
+      currency: r.currency || user?.currency || 'MYR',
       total_amount: String(r.total_amount),
+      convert_enabled: Boolean(r.converted_currency && Number(r.converted_total_price || 0) > 0),
+      converted_currency: r.converted_currency || '',
+      converted_exchange_rate: Number(r.converted_exchange_rate || 0),
+      converted_total_price: Number(r.converted_total_price || 0),
       notes: r.notes || '',
       document_image: r.document_image || '',
     });
@@ -214,9 +234,13 @@ export default function IncomePage() {
         reference: form.reference.trim().toLowerCase(),
         date: form.date,
         time: form.time,
+        currency: (form.currency || 'MYR').toUpperCase(),
         original_total_price: Number(form.total_amount || 0),
         total_tax: 0,
         total_amount: Number(form.total_amount || 0),
+        converted_currency: form.convert_enabled ? form.converted_currency : '',
+        converted_exchange_rate: form.convert_enabled ? Number(form.converted_exchange_rate || 0) : 0,
+        converted_total_price: form.convert_enabled ? Number(form.converted_total_price || 0) : 0,
         notes: form.notes.trim(),
         document_image: form.document_image || '',
       };
@@ -562,11 +586,30 @@ export default function IncomePage() {
               </div>
             </div>
 
-            <div className="flex justify-between pt-3 border-t border-[#E5E7EB] text-sm font-bold">
-              <span>Total Amount</span>
-              <span className="text-[#059669] tabular-nums">
-                + {formatCurrency(viewRecord.total_amount, viewRecord.currency)}
-              </span>
+            <div className="space-y-2 pt-3 border-t border-[#E5E7EB]">
+              <div className="flex justify-between text-sm font-bold">
+                <span>Total Amount ({viewRecord.currency})</span>
+                <span className="text-[#059669] tabular-nums">
+                  + {formatCurrency(viewRecord.total_amount, viewRecord.currency)}
+                </span>
+              </div>
+              {viewRecord.converted_currency && Number(viewRecord.converted_total_price || 0) > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-dashed border-sky-300/70 dark:border-sky-800/70 text-sky-700 dark:text-sky-300">
+                  <div>
+                    <span className="text-xs font-bold">
+                      Converted Total Price ({viewRecord.converted_currency})
+                    </span>
+                    {Number(viewRecord.converted_exchange_rate || 0) > 0 && (
+                      <span className="block text-[10px] text-[#64748B] tabular-nums">
+                        Exchange Rate: 1 {viewRecord.currency} = {viewRecord.converted_exchange_rate} {viewRecord.converted_currency}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-sm font-bold tabular-nums">
+                    + {formatCurrency(viewRecord.converted_total_price || 0, viewRecord.converted_currency)}
+                  </span>
+                </div>
+              )}
             </div>
             <div className="flex justify-end">
               <button type="button" onClick={() => setViewRecord(null)} className="btn-secondary text-xs py-2">
@@ -657,7 +700,22 @@ export default function IncomePage() {
             </div>
 
             <div>
-              <label className="block font-semibold text-[#334155] mb-1">Total Amount ({cur}) *</label>
+              <label className="block font-semibold text-[#334155] mb-1">Currency (Live FX)</label>
+              <select
+                value={form.currency}
+                onChange={(e) => setForm({ ...form, currency: e.target.value })}
+                className="ledger-input"
+              >
+                {globalCurrencies.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-[#334155] mb-1">Total Amount ({form.currency || cur}) *</label>
               <input
                 type="number"
                 step="0.01"
@@ -671,6 +729,24 @@ export default function IncomePage() {
               {errors.total_amount && <span className="field-error-text">{errors.total_amount}</span>}
             </div>
           </div>
+
+          {/* 全球实时汇率自动换算器（打开 Convert ON 即实时自动计算，无需 Apply，原币种与兑换后金额同时存入 DB） */}
+          <CurrencyConverterBox
+            sourceCurrency={form.currency || cur}
+            amount={Number(form.total_amount || 0)}
+            enabled={form.convert_enabled}
+            targetCurrency={form.converted_currency}
+            defaultTargetCurrency={user?.currency || 'MYR'}
+            onChange={(next) =>
+              setForm((prev) => ({
+                ...prev,
+                convert_enabled: next.enabled,
+                converted_currency: next.targetCurrency,
+                converted_exchange_rate: next.rate,
+                converted_total_price: next.convertedAmount,
+              }))
+            }
+          />
 
           {/* 单据图片上传与预览框 */}
           <div className="space-y-2">

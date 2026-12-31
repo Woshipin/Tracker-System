@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Bell, BellOff, BellRing, Check, CheckCheck, CheckCircle2, Eye, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatDateTime, formatLabel } from '@/lib/format';
+import { formatCurrency, formatDate, formatDateTime, formatLabel, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -84,8 +84,8 @@ export default function NotificationsPage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [status, setStatus] = useState('All');
   const [page, setPage] = useState(1);
 

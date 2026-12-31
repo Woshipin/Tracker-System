@@ -38,6 +38,9 @@ async function runIncomeMigration() {
     // 2. 删除已不再使用的 income_items 子表，保持数据库干净一致
     await client.query('DROP TABLE IF EXISTS income_items CASCADE;');
     await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS document_image TEXT NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS converted_currency VARCHAR(10) NOT NULL DEFAULT '';`);
+    await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS converted_exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE income_records ADD COLUMN IF NOT EXISTS converted_total_price NUMERIC(12, 2) NOT NULL DEFAULT 0;`);
 
     // 3. 建立百万级查询复合索引与 GIN 全文索引
     await client.query('CREATE INDEX IF NOT EXISTS idx_income_user_date ON income_records(user_id, date DESC, created_at DESC);');

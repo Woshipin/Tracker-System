@@ -94,8 +94,14 @@ async function getSidebarCounts(req, res) {
 
       const { rows } = await pool.query(
         `SELECT
-           (SELECT COUNT(*)::int FROM expense_record WHERE user_id = $1) AS expenses,
-           (SELECT COUNT(*)::int FROM income_records WHERE user_id = $1) AS income,
+           (SELECT COUNT(*)::int FROM expense_record
+            WHERE user_id = $1
+              AND date >= date_trunc('month', CURRENT_DATE)::date
+              AND date < (date_trunc('month', CURRENT_DATE) + interval '1 month')::date) AS expenses,
+           (SELECT COUNT(*)::int FROM income_records
+            WHERE user_id = $1
+              AND date >= date_trunc('month', CURRENT_DATE)::date
+              AND date < (date_trunc('month', CURRENT_DATE) + interval '1 month')::date) AS income,
            (SELECT COUNT(*)::int FROM expense_splits WHERE (owner_user_id = $1 OR friend_user_id = $1) AND LOWER(status) = 'unpaid') AS splits,
            (SELECT COUNT(*)::int FROM friend_records WHERE user_id = $1) AS friends,
            (SELECT COUNT(*)::int FROM notifications WHERE user_id = $1 AND is_read = FALSE) AS notifications,

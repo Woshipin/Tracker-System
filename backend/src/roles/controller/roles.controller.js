@@ -39,8 +39,11 @@ async function updateMatrixCell(req, res) {
     if (!roleKey || !pageKey || typeof canAccess !== 'boolean') {
       return res.status(400).json({ error: 'Role Key, Page Key, And Access Flag Are Required.' });
     }
-    if (roleKey === 'superadmin' && ['admin_roles', 'admin_overview', 'dashboard'].includes(pageKey) && !canAccess) {
-      return res.status(400).json({ error: 'Super Admin Cannot Lock Out Essential Control Pages.' });
+    if (roleKey === 'superadmin') {
+      return res.status(400).json({ error: 'Super Admin Always Has Unrestricted Access.' });
+    }
+    if (req.user.role !== 'superadmin' && pageKey === 'admin_audit') {
+      return res.status(403).json({ error: 'Only Super Admin Can Modify System Audit Logs Access.' });
     }
 
     const updated = await rolesDb.updateRolePagePermission(roleKey, pageKey, canAccess);

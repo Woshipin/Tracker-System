@@ -127,9 +127,10 @@ async function createIncomeRecord(userId, data) {
     `INSERT INTO income_records (
        user_id, income_name, category, reference, date, time,
        total_amount, original_total_price, total_tax, currency, notes,
-       document_image, entry_source, exchange_rate, base_amount_myr
+       document_image, entry_source, exchange_rate, base_amount_myr,
+       converted_currency, converted_exchange_rate, converted_total_price
      )
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
      RETURNING *`,
     [
       userId,
@@ -147,6 +148,9 @@ async function createIncomeRecord(userId, data) {
       data.entry_source || data.source || 'manual',
       Number(data.exchange_rate || 1),
       Number(data.base_amount_myr || data.total_amount || 0),
+      String(data.converted_currency || '').toUpperCase(),
+      Number(data.converted_exchange_rate || 0),
+      Number(data.converted_total_price || 0),
     ]
   );
   return rows[0];
@@ -175,8 +179,11 @@ async function updateIncomeRecord(id, userId, data) {
          entry_source = $12,
          exchange_rate = $13,
          base_amount_myr = $14,
+         converted_currency = $15,
+         converted_exchange_rate = $16,
+         converted_total_price = $17,
          updated_at = NOW()
-     WHERE id = $15 AND user_id = $16
+     WHERE id = $18 AND user_id = $19
      RETURNING *`,
     [
       data.income_name || existing.rows[0].income_name,
@@ -193,6 +200,9 @@ async function updateIncomeRecord(id, userId, data) {
       data.entry_source || existing.rows[0].entry_source || 'manual',
       Number(data.exchange_rate || existing.rows[0].exchange_rate || 1),
       Number(data.base_amount_myr || data.total_amount || existing.rows[0].base_amount_myr || 0),
+      data.converted_currency !== undefined ? String(data.converted_currency || '').toUpperCase() : (existing.rows[0].converted_currency || ''),
+      data.converted_exchange_rate !== undefined ? Number(data.converted_exchange_rate || 0) : Number(existing.rows[0].converted_exchange_rate || 0),
+      data.converted_total_price !== undefined ? Number(data.converted_total_price || 0) : Number(existing.rows[0].converted_total_price || 0),
       id,
       userId,
     ]

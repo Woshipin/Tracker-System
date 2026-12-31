@@ -65,6 +65,9 @@ function toExpenseDto(row) {
     entry_source: String(row.entry_source || 'manual').toLowerCase(),
     exchange_rate: Number(row.exchange_rate || 1),
     base_amount_myr: Number(baseMyr.toFixed(2)),
+    converted_currency: String(row.converted_currency || '').toUpperCase(),
+    converted_exchange_rate: Number(row.converted_exchange_rate || 0),
+    converted_total_price: Number(row.converted_total_price || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
     items_line: (row.items_line || []).map(toExpenseItemDto),
@@ -237,6 +240,9 @@ function normalizeExpensePayload(body = {}) {
       .replace(/\s+/g, '_'),
     exchange_rate: Number(body.exchange_rate || 1),
     base_amount_myr: Number(body.base_amount_myr || totalPrice),
+    converted_currency: String(body.converted_currency || '').trim().toUpperCase().slice(0, 10),
+    converted_exchange_rate: Math.max(0, Number(body.converted_exchange_rate || 0) || 0),
+    converted_total_price: Math.max(0, Number(body.converted_total_price || 0) || 0),
     items_line: itemsLine,
   };
 }

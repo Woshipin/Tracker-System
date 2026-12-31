@@ -248,7 +248,30 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
     })
   );
 
+  // 若存在与 Trip Group 关联的预算，直接按对应 trip_group_expenses 计算实时花费
+  const tripIds = budgetRows.map((b) => b.trip_group_id).filter(Boolean);
+  const tripSpendMap = new Map();
+  if (tripIds.length > 0) {
+    const { rows: tRows } = await pool.query(
+      `SELECT group_id,
+              COALESCE(SUM(CASE WHEN base_amount_myr > 0 THEN base_amount_myr ELSE amount END), 0)::numeric(12,2) AS spent
+       FROM trip_group_expenses
+       WHERE group_id = ANY($1::uuid[])
+       GROUP BY group_id`,
+      [tripIds]
+    );
+    for (const r of tRows) {
+      tripSpendMap.set(r.group_id, Number(r.spent || 0));
+    }
+  }
+
   const items = budgetRows.map((b) => {
+    if (b.trip_group_id) {
+      return {
+        ...computeBudgetMetrics(b, tripSpendMap.get(b.trip_group_id) || 0),
+        trip_group_id: b.trip_group_id,
+      };
+    }
     const pType = inferPeriodType(b.budget_month, b.period_type);
     const range = periodToDateRange(pType, b.budget_month);
     const grp = rangeGroups.get(`${range.start}|${range.endExclusive}`);
@@ -259,6 +282,9 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
 
   const totalBudget = Number(items.reduce((s, x) => s + x.monthly_limit, 0).toFixed(2));
   const totalSpent = Number(items.reduce((s, x) => s + x.spent_amount, 0).toFixed(2));
+  const totalOverBudget = Number(
+    items.reduce((s, x) => s + Math.max(0, x.spent_amount - x.monthly_limit), 0).toFixed(2)
+  );
   const alertsCount = items.filter((x) => x.pace_status === 'pace_warning' || x.pace_status === 'exceeded').length;
 
   const effectiveIncome = periodIncome !== null && periodIncome > 0 ? periodIncome : totalIncomeAll;
@@ -270,7 +296,8 @@ async function listBudgetsWithProgress(userId, periodOrOpts = '') {
     summary: {
       total_budget: totalBudget,
       total_spent: totalSpent,
-      total_remaining: Number((totalBudget - totalSpent).toFixed(2)),
+      total_remaining: Number(Math.max(0, totalBudget - totalSpent).toFixed(2)),
+      total_over_budget: totalOverBudget,
       overall_used_pct: totalBudget > 0 ? Number(((totalSpent / totalBudget) * 100).toFixed(1)) : 0,
       alerts_count: alertsCount,
       total_income: effectiveIncome,

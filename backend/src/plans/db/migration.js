@@ -6,8 +6,10 @@ const pool = require('../../config/db');
 const { DEFAULT_PAGES } = require('../../roles/db/migration');
 
 const ALL_WORKSPACE_KEYS = DEFAULT_PAGES.filter((p) => !p.isAdmin).map((p) => p.key);
+const FREE_WORKSPACE_KEYS = DEFAULT_PAGES.filter((p) => !p.isAdmin && p.access.normal_user).map((p) => p.key);
+const PREMIUM_WORKSPACE_KEYS = DEFAULT_PAGES.filter((p) => !p.isAdmin && p.access.premium_user).map((p) => p.key);
 
-// 1. 系统内置基础套餐配置（Free / Premium / Luxury，默认解锁全部工作区页面，管理员可随时自由勾选调整）
+// 1. 系统内置基础套餐配置（Free / Premium / Luxury 按等级阶梯开放页面与功能，全部持久化在 DB，可在 Role & Access Settings 自由勾选调整）
 const INITIAL_PLANS = [
   {
     slug: 'free',
@@ -19,13 +21,13 @@ const INITIAL_PLANS = [
     aiMonthlyLimit: 5,
     recommended: false,
     sortOrder: 1,
-    allowedPages: ALL_WORKSPACE_KEYS,
+    allowedPages: FREE_WORKSPACE_KEYS,
+    allowedFunctions: ['create', 'edit', 'delete', 'view'],
     features: [
       'Expense Tracker & Income Records (Items Line)',
-      '5 AI Receipt Scans & AI Assistant Analyses / Month',
-      'Friend Splits (Equal Multi-Friend) & Group Trips',
-      'Daily / Monthly / Yearly Budgets & Recurring Bills',
-      'Live Dashboard, Notifications & LHDN Tax Reports',
+      'Daily / Monthly / Yearly Budgets & Auto Schedules',
+      '5 AI Receipt Scans / Month',
+      'Live Dashboard, Notifications & Global Currencies',
     ],
   },
   {
@@ -38,12 +40,13 @@ const INITIAL_PLANS = [
     aiMonthlyLimit: 100,
     recommended: true,
     sortOrder: 2,
-    allowedPages: ALL_WORKSPACE_KEYS,
+    allowedPages: PREMIUM_WORKSPACE_KEYS,
+    allowedFunctions: ['create', 'edit', 'delete', 'view', 'export', 'ai_scan', 'ai_chat', 'split_tag'],
     features: [
       'Everything In Free Plan, Plus:',
       '100 AI Receipt Scans & AI Assistant Analyses / Month',
-      'Persistent AI Assistant Chat History & Function Calling',
-      'Excel (.xlsx) & LHDN PDF Financial Reports Export',
+      'Friend Splits & Tags + Friend Records',
+      'Excel (.xlsx) & LHDN PDF Tax Reports Export',
       'Saved Payment Cards & Auto-Renew Subscription Protection',
     ],
   },
@@ -51,19 +54,19 @@ const INITIAL_PLANS = [
     slug: 'luxury',
     name: 'Luxury Plan',
     mappedRole: 'luxury_user',
-    tagline: 'Unrestricted AI Intelligence For Power Users & Executives.',
+    tagline: 'Unrestricted AI Intelligence & Group Trips For Power Users & Executives.',
     monthlyPrice: 79,
     annualPrice: 790,
     aiMonthlyLimit: -1,
     recommended: false,
     sortOrder: 3,
     allowedPages: ALL_WORKSPACE_KEYS,
+    allowedFunctions: ['create', 'edit', 'delete', 'view', 'export', 'ai_scan', 'ai_chat', 'split_tag'],
     features: [
       'Everything In Premium Plan, Plus:',
       'Unlimited AI Receipt Scans & AI Assistant Analyses',
-      'Full Multi-Currency Live FX & LHDN Tax Relief Tags',
-      'Group Trips Smart Debt Simplification & DuitNow QR',
-      'Priority Auto-Renewal Protection & Full Friend Records',
+      'Group Trips & Smart Debt Simplification (Multi-Currency Live FX)',
+      'Full Malaysia LHDN Tax Relief Tags & Priority Support',
     ],
   },
 ];
@@ -105,12 +108,13 @@ async function runPlansMigration() {
 
     for (const p of INITIAL_PLANS) {
       await client.query(
-        `INSERT INTO plans (slug, name, mapped_role, tagline, monthly_price, annual_price, ai_monthly_limit, recommended, features, allowed_pages, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        `INSERT INTO plans (slug, name, mapped_role, tagline, monthly_price, annual_price, ai_monthly_limit, recommended, features, allowed_pages, allowed_functions, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (slug) DO UPDATE
          SET features = EXCLUDED.features,
              tagline = EXCLUDED.tagline,
-             allowed_pages = COALESCE(plans.allowed_pages, EXCLUDED.allowed_pages)`,
+             allowed_pages = COALESCE(plans.allowed_pages, EXCLUDED.allowed_pages),
+             allowed_functions = COALESCE(plans.allowed_functions, EXCLUDED.allowed_functions)`,
         [
           p.slug,
           p.name,
@@ -122,6 +126,7 @@ async function runPlansMigration() {
           p.recommended,
           JSON.stringify(p.features),
           JSON.stringify(p.allowedPages),
+          JSON.stringify(p.allowedFunctions || ['create', 'edit', 'delete', 'view']),
           p.sortOrder,
         ]
       );

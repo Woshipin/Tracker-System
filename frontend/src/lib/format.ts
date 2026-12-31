@@ -67,3 +67,15 @@ export function formatLabel(raw?: string | null): string {
   const trimmed = String(raw).trim();
   return trimmed.length > 0 ? trimmed : '—';
 }
+
+// 6. 获取当前自然月的 From ~ To 默认日期区间（YYYY-MM-01 至当月最后一天）
+export function getCurrentMonthDateRange(): { from: string; to: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    from: `${y}-${String(m).padStart(2, '0')}-01`,
+    to: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+  };
+}

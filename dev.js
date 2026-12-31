@@ -1,6 +1,6 @@
 /**
- * 文件说明：Tracker System App 一键联动启动脚本（同时启动 Python AI 微调服务 8001、Node.js Backend 5000 与 Next.js Frontend 3000）
- * 用法：node dev.js
+ * 文件说明：Tracker System App 一键联动启动脚本（直接在当前 VS Code 终端内同时运行 AI-Python 8001、Backend 5000 与 Frontend 3000）
+ * 用法：node dev.js 或 npm run dev（可选 --no-ai 仅启动 Backend + Frontend）
  * 停止：Ctrl + C
  */
 
@@ -10,6 +10,7 @@ const path = require('path');
 
 const isWin = process.platform === 'win32';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
+const skipAi = process.argv.includes('--no-ai');
 
 // 1. 解析 Python 虚拟环境路径（优先使用 ai-fine-tuning/.venv）
 const aiDir = path.join(__dirname, 'ai-fine-tuning');
@@ -19,13 +20,17 @@ const venvPy = isWin
 const pythonCmd = fs.existsSync(venvPy) ? venvPy : isWin ? 'python' : 'python3';
 
 const services = [
-  {
-    name: 'AI-PYTHON',
-    color: '\x1b[35m',
-    cmd: pythonCmd,
-    args: ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8001'],
-    cwd: aiDir,
-  },
+  ...(!skipAi
+    ? [
+        {
+          name: 'AI-PYTHON',
+          color: '\x1b[35m',
+          cmd: pythonCmd,
+          args: ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8001'],
+          cwd: aiDir,
+        },
+      ]
+    : []),
   {
     name: 'BACKEND',
     color: '\x1b[36m',
@@ -80,7 +85,9 @@ function stopAll() {
 process.on('SIGINT', stopAll);
 process.on('SIGTERM', stopAll);
 
-console.log('Starting Tracker System App (AI-Python :8001 + Backend :5000 + Frontend :3000)... Press Ctrl+C to stop all.\n');
+console.log(
+  `Starting Tracker System App in VS Code terminal (${skipAi ? 'Backend :5000 + Frontend :3000' : 'AI-Python :8001 + Backend :5000 + Frontend :3000'})... Press Ctrl+C to stop all.\n`
+);
 
 for (const svc of services) {
   const child = spawn(svc.cmd, svc.args, {

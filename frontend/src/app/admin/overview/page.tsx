@@ -32,7 +32,7 @@ import {
 } from 'recharts';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest } from '@/lib/api';
-import { formatCurrency, formatDateTime } from '@/lib/format';
+import { formatCurrency, formatDateTime, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { useTheme } from '@/components/ThemeProvider';
@@ -78,8 +78,8 @@ export default function AdminOverviewPage() {
   // 1. 筛选、图表切换与分页状态
   const [year, setYear] = useState('');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [page, setPage] = useState(1);
 
   const [data, setData] = useState<any>(null);

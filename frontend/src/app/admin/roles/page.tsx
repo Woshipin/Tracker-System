@@ -136,9 +136,10 @@ export default function AdminRolesPage() {
     loadData(false);
   }, [loadData]);
 
-  // 5. 切换系统角色页面权限（Super Admin 恒定全权不可关闭）
+  // 5. 切换系统角色页面权限（Super Admin 恒定全权；Admin 在拥有 admin_roles 权限时可调整除 Super Admin 与 System Audit Logs 外的权限）
   const handleToggleRole = async (roleKey: string, pageKey: string, currentVal: boolean) => {
-    if (!isSuperAdmin || updatingKey || roleKey === 'superadmin') return;
+    if (!canEditPlans || updatingKey || roleKey === 'superadmin') return;
+    if (!isSuperAdmin && pageKey === 'admin_audit') return;
     const cellKey = `role:${roleKey}:${pageKey}`;
     setUpdatingKey(cellKey);
     try {
@@ -624,6 +625,7 @@ export default function AdminRolesPage() {
                           </td>
                           {matrix.roles.map((r: any) => {
                             const isSuperCol = r.key === 'superadmin';
+                            const isAuditLockedForAdmin = !isSuperAdmin && p.pageKey === 'admin_audit';
                             const checked = isSuperCol ? true : Boolean(p.permissions[r.key]);
                             const busy = updatingKey === `role:${r.key}:${p.pageKey}`;
                             return (
@@ -631,14 +633,16 @@ export default function AdminRolesPage() {
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  disabled={!isSuperAdmin || busy || isSuperCol}
+                                  disabled={!canEditPlans || busy || isSuperCol || isAuditLockedForAdmin}
                                   onChange={() => handleToggleRole(r.key, p.pageKey, checked)}
                                   title={
                                     isSuperCol
-                                      ? 'Super Admin always has full access'
-                                      : isSuperAdmin
+                                      ? 'Super Admin always has unrestricted access'
+                                      : isAuditLockedForAdmin
+                                      ? 'Only Super Admin can change System Audit Logs access'
+                                      : canEditPlans
                                       ? 'Toggle role access'
-                                      : 'Only Super Admin can change role matrix'
+                                      : 'Access restricted'
                                   }
                                   className="w-4 h-4 accent-[#111827] cursor-pointer disabled:cursor-not-allowed"
                                 />

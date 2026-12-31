@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, BellRing, CheckCircle2, Eye, Pencil, Plus, Trash2, Users, QrCode, Copy, Share2, ExternalLink } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiRequest, withMinDelay } from '@/lib/api';
-import { formatCurrency, formatDate, formatLabel, formatTime } from '@/lib/format';
+import { formatCurrency, formatDate, formatLabel, formatTime, getCurrentMonthDateRange } from '@/lib/format';
 import { useAuth } from '@/components/AuthProvider';
 import { useAlert } from '@/components/AlertProvider';
 import { LoadingButton } from '@/components/LoadingButton';
@@ -72,8 +72,8 @@ export default function SplitsPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [month, setMonth] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(() => getCurrentMonthDateRange().from);
+  const [endDate, setEndDate] = useState(() => getCurrentMonthDateRange().to);
   const [page, setPage] = useState(1);
 
   // 2. View / Add / Edit / Delete 弹窗状态与逾期行发光高亮

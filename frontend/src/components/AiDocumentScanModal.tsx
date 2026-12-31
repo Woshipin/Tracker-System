@@ -73,6 +73,7 @@ interface AiDocumentScanModalProps {
   onClose: () => void;
   onQuotaUpdated: () => Promise<void>;
   onSubmitted: () => Promise<void>;
+  onSubmitExpenseOverride?: (payload: any) => Promise<void>;
 }
 
 function makeDraftId() {
@@ -164,6 +165,7 @@ export function AiDocumentScanModal({
   onClose,
   onQuotaUpdated,
   onSubmitted,
+  onSubmitExpenseOverride,
 }: AiDocumentScanModalProps) {
   const { showSuccess, showError } = useAlert();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -526,7 +528,11 @@ export function AiDocumentScanModal({
             })),
           };
           try {
-            await withMinDelay(apiRequest('/expenses', { method: 'POST', body: payload }), 200);
+            if (onSubmitExpenseOverride) {
+              await withMinDelay(onSubmitExpenseOverride(payload), 200);
+            } else {
+              await withMinDelay(apiRequest('/expenses', { method: 'POST', body: payload }), 200);
+            }
             savedCount += 1;
           } catch {
             failedRows.push(row);
