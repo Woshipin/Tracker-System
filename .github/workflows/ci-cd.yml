@@ -119,3 +119,68 @@ jobs:
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
           working-directory: ./frontend
           vercel-args: '--prod'
+
+  notify-email:
+    name: Notify - Email Deploy Status
+    needs: [ci-frontend, ci-backend, ci-ai, deploy-cloud-run, deploy-vercel]
+    if: always() && github.event_name == 'push' && secrets.MAIL_USERNAME != '' && secrets.MAIL_PASSWORD != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute Overall CI/CD Status
+        id: status
+        run: |
+          FAILED_JOBS=""
+          for pair in \
+            "ci-frontend:${{ needs.ci-frontend.result }}" \
+            "ci-backend:${{ needs.ci-backend.result }}" \
+            "ci-ai:${{ needs.ci-ai.result }}" \
+            "deploy-cloud-run:${{ needs.deploy-cloud-run.result }}" \
+            "deploy-vercel:${{ needs.deploy-vercel.result }}"; do
+            NAME="${pair%%:*}"
+            RES="${pair#*:}"
+            if [[ "$RES" == "failure" || "$RES" == "cancelled" ]]; then
+              FAILED_JOBS="${FAILED_JOBS}${NAME}(${RES}) "
+            fi
+          done
+
+          if [[ -n "$FAILED_JOBS" ]]; then
+            echo "emoji=❌" >> $GITHUB_OUTPUT
+            echo "label=FAILED" >> $GITHUB_OUTPUT
+            echo "failed_jobs=$FAILED_JOBS" >> $GITHUB_OUTPUT
+          else
+            echo "emoji=✅" >> $GITHUB_OUTPUT
+            echo "label=SUCCESS" >> $GITHUB_OUTPUT
+            echo "failed_jobs=None" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Send Email Notification
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.MAIL_HOST || 'smtp.gmail.com' }}
+          server_port: ${{ secrets.MAIL_PORT || '587' }}
+          secure: ${{ secrets.MAIL_PORT == '465' }}
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          from: ${{ secrets.MAIL_FROM_ADDRESS || secrets.MAIL_USERNAME }}
+          to: ${{ secrets.DEPLOY_NOTIFY_EMAIL || secrets.MAIL_USERNAME }}
+          subject: "${{ steps.status.outputs.emoji }} [${{ steps.status.outputs.label }}] ${{ github.repository }} (${{ github.ref_name }}) CI/CD Report"
+          body: |
+            Tracker System CI/CD 流水线运行完成：
+
+            结果状态: ${{ steps.status.outputs.emoji }} ${{ steps.status.outputs.label }}
+            失败任务: ${{ steps.status.outputs.failed_jobs }}
+
+            仓库: ${{ github.repository }}
+            分支: ${{ github.ref_name }}
+            触发人: ${{ github.actor }}
+            Commit: ${{ github.event.head_commit.message }}
+
+            各阶段详情:
+            - CI Frontend (Next.js): ${{ needs.ci-frontend.result }}
+            - CI Backend (Node.js): ${{ needs.ci-backend.result }}
+            - CI AI (Python): ${{ needs.ci-ai.result }}
+            - CD Cloud Run (AI & Backend): ${{ needs.deploy-cloud-run.result }}
+            - CD Vercel (Frontend): ${{ needs.deploy-vercel.result }}
+
+            查看完整运行日志:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
